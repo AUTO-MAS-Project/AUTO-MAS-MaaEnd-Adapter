@@ -1,3 +1,23 @@
+<!-- auto-mas:i18n
+{
+  "display_name_i18n": {
+    "zh_CN": "MaaEnd 专项",
+    "en": "MaaEnd Adapter",
+    "ja": "MaaEnd アダプター"
+  },
+  "description_i18n": {
+    "zh_CN": "将 MaaEnd 接入 AUTO-MAS，用于托管《明日方舟：终末地》。",
+    "en": "Integrates MaaEnd with AUTO-MAS to manage Arknights: Endfield tasks.",
+    "ja": "MaaEnd を AUTO-MAS に連携し、『アークナイツ：エンドフィールド』のタスクを管理します。"
+  },
+  "tags_i18n": {
+    "zh_CN": ["专项适配", "明日方舟：终末地"],
+    "en": ["Script adapter", "Arknights: Endfield"],
+    "ja": ["スクリプトアダプター", "アークナイツ：エンドフィールド"]
+  }
+}
+-->
+
 # MaaEnd Adapter
 
 AUTO-MAS 的 MaaEnd 专项适配插件，把 MaaEnd 接入 AUTO-MAS 的托管、账号、计划与执行体系。
@@ -64,7 +84,7 @@ src/auto_mas_maaend_adapter/
 
 ## 构建
 
-使用 `uv` 管理构建，构建后端是 `uv_build`：
+使用 `uv` 调用 Setuptools 构建。
 
 ```bash
 uv build                 # 同时生成 sdist 和 wheel
@@ -74,6 +94,22 @@ uv build --wheel         # 只生成 wheel
 
 产物在 `dist/`。`auto-mas-core` 由 AUTO-MAS 宿主在运行时以合成发行版提供，不是 PyPI 包，
 所以本仓库不生成 `uv.lock`，也不建议直接 `uv sync`。
+
+## 发布
+
+分支推送和 PR 会构建并校验 wheel 和源码包。官方仓库推送与 `pyproject.toml` 版本一致的
+`v<版本>` 标签后，发布任务通过 PyPI Trusted Publishing 上传通过校验的分发包。
+
+| PyPI 字段 | 值 |
+| --- | --- |
+| PyPI project name | `auto-mas-maaend-adapter` |
+| Owner | `AUTO-MAS-Project` |
+| Repository name | `AUTO-MAS-MaaEnd-Adapter` |
+| Workflow name | `publish.yml` |
+| Environment name | `pypi` |
+
+发版时将本版说明从 `未发布` 移到 [CHANGELOG.md](CHANGELOG.md) 的 `## [版本] - YYYY-MM-DD`
+小节。插件市场按 PyPI 发行版本收录更新日志。
 
 ## 开发与测试
 
