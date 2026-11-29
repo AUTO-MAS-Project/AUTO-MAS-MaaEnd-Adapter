@@ -3254,18 +3254,37 @@ class AutoProxyTask(AutoProxyWorker):
                             task_name in self.task_dict
                             and f"任务完成: {task_name}" in log_line
                         ):
-                            self.task_dict[task_name][
-                                task_index[task_name]["list"][
-                                    task_index[task_name]["index"]
+                            slot = task_index[task_name]
+                            if slot["index"] < len(slot["list"]):
+                                target_id = slot["list"][slot["index"]]
+                                slot["index"] += 1
+                            else:
+                                if len(slot["list"]) > 1:
+                                    logger.warning(
+                                        f"MaaEnd 日志中的任务「{task_name}」多出的完成记录无法对应到实例，按未完成处理"
+                                    )
+                                    continue
+                                remaining = [
+                                    task_id
+                                    for task_id in slot["list"]
+                                    if self.task_dict[task_name][task_id]
                                 ]
-                            ] = False
+                                if not remaining:
+                                    logger.warning(
+                                        f"MaaEnd 日志中的任务「{task_name}」完成次数超过配置实例数，忽略多出的终态"
+                                    )
+                                    continue
+                                target_id = remaining[0]
+                                slot["index"] = len(slot["list"])
+                            self.task_dict[task_name][target_id] = False
                             completed_task_names.add(
                                 self.task_name_map.get(task_name, task_name)
                             )
-                            task_index[task_name]["index"] += 1
                         elif (
                             task_name in task_index
                             and f"任务失败: {task_name}" in log_line
+                            and task_index[task_name]["index"]
+                            < len(task_index[task_name]["list"])
                         ):
                             task_index[task_name]["index"] += 1
 
