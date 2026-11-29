@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "reports": [
+    {
+      "configType": "MaaEndConfig",
+      "archivePrefix": "maaend",
+      "installationPathField": "Path",
+      "segmentedArchive": {
+        "reuseFlagField": "IfSaveLogBundle",
+        "reuseDirectoryField": "LogBundlePath",
+        "defaultReuseDirectory": "maaend",
+        "projectIdentityFile": "interface.json",
+        "debugDirectory": "debug",
+        "rootLogExtensions": [".log", ".dmp"],
+        "nestedLogExtensions": [".log", ".json", ".dmp"],
+        "configurationDirectory": "config",
+        "imageDirectories": ["on_error", "vision"],
+        "imageExtensions": [".png", ".jpg", ".jpeg"]
+      }
+    }
+  ]
+}

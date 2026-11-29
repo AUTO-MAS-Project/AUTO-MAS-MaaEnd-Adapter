@@ -30,7 +30,7 @@ Repository = "https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaEnd-Adapter"
 where = ["src"]
 
 [tool.setuptools.package-data]
-auto_mas_maaend_adapter = ["ui/*", "ui/**/*", "i18n/*.json", "auto_mas_icon.png"]
+auto_mas_maaend_adapter = ["ui/*", "ui/**/*", "i18n/*.json", "auto_mas_icon.png", "issue-report.json"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
