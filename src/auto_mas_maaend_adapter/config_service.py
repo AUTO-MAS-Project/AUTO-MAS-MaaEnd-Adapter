@@ -36,7 +36,11 @@ from auto_mas_core.host.utils import (
 from auto_mas_core.host.utils import io as _utils_io
 
 from .config import MaaEndConfig as RuntimeMaaEndConfig
-from .resource_loader import get_loaded_maaend_options, try_load_maaend_options
+from .resource_loader import (
+    CLOUD_WEB_CONTROLLER,
+    get_loaded_maaend_options,
+    try_load_maaend_options,
+)
 from .tools import endfield_launcher as _service_endfield_launcher
 from .tools.backup_archive import archive_mas_backup, read_overlay_values
 
@@ -77,7 +81,11 @@ class MaaEndConfigService:
         """配置激活后迁移历史 Client 启动方式，在当前任务中提交。"""
         if not isinstance(script, RuntimeMaaEndConfig):
             return
-        if script.Game.LaunchMode != "Client" or script.Info.Path is None:
+        if (
+            script.Game.LaunchMode != "Client"
+            or script.Info.Path is None
+            or script.Game.ControllerType == CLOUD_WEB_CONTROLLER
+        ):
             return
         root = script.Info.Path
         if not (root / "interface.json").is_file():
@@ -143,6 +151,8 @@ class MaaEndConfigService:
         options = await asyncio.to_thread(get_loaded_maaend_options, Path(root_path))
         for user in script.users.values():
             user.cache_maaend_resource(options, script.Game.ControllerType)
+        if script.Game.ControllerType == CLOUD_WEB_CONTROLLER:
+            return options
         game_path = str(client_executable_path(script) or "").strip()
         if game_path:
             exe_path = Path(game_path)
@@ -219,6 +229,8 @@ class MaaEndConfigService:
 
     def resolve_launcher_path(self, script_id: str) -> Path:
         script = self._get_script(script_id)
+        if script.Game.ControllerType == CLOUD_WEB_CONTROLLER:
+            raise ValueError("云终末地网页端使用 MaaEnd 自带的网页外壳")
         client_exe = Path(str(client_executable_path(script) or "").strip())
         if not client_exe.is_file():
             raise ValueError("请先选择终末地客户端 Endfield.exe，再自动识别启动器")

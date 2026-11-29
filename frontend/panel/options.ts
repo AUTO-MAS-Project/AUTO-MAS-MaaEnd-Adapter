@@ -8,6 +8,7 @@ export type RouteGroup = OptionGroup & {
 export type ResourceOptions = {
   controllers: Option[]
   controllerTypes: Record<string, string>
+  cloudWebTasks: string[]
   launchGameControllers: string[]
   gameSettingControllers: string[]
   originalResolution: string | null

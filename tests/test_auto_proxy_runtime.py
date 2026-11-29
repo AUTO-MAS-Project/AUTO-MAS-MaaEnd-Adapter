@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from app.core import History, MaaFWManager
@@ -24,8 +24,11 @@ from app.utils.common.io import (
 
 from auto_mas_maaend_adapter import auto_proxy, expander
 from auto_mas_maaend_adapter.config import MaaEndConfig, MaaEndUserConfig
+from auto_mas_maaend_adapter.resource_loader import MaaEndResourceLoader
+from auto_mas_maaend_adapter.tools.cloud_web_log import CloudWebLoginLog
 
 TASK_NAMES = ("SeizeDeliveryJobs", "AutoEssence", "ProtocolSpace", "CloseGamePC")
+_WAIT_MAAEND_STAGE = auto_proxy.AutoProxyTask._wait_maaend_stage
 
 
 def _write_json(path, data):
@@ -180,6 +183,7 @@ def runtime(monkeypatch, installation):
     """MaaEnd 安装与写盘保持真实，只替换终末地及 MaaEnd 进程、网络和截图。"""
     launches = []
     attached_devices = []
+    launch_controllers = []
     start_game, close_game = AsyncMock(), AsyncMock()
     monkeypatch.setattr(
         expander, "client_executable_path", lambda _: installation / "Endfield.exe"
@@ -214,6 +218,7 @@ def runtime(monkeypatch, installation):
         instance = settings["instances"][0]
         launches.append([task for task in instance["tasks"] if task["enabled"]])
         attached_devices.append(instance.get("savedDevice"))
+        launch_controllers.append(instance.get("controllerName"))
 
     monkeypatch.setattr(
         auto_proxy,
@@ -240,9 +245,158 @@ def runtime(monkeypatch, installation):
     return SimpleNamespace(
         launches=launches,
         attached_devices=attached_devices,
+        launch_controllers=launch_controllers,
         start_game=start_game,
         close_game=close_game,
     )
+
+
+@pytest.fixture
+def cloud_web_installation(installation, monkeypatch):
+    monkeypatch.setattr(expander, "IS_WINDOWS", True)
+    interface_path = installation / "interface.json"
+    interface = json.loads(interface_path.read_text())
+    interface["controller"].append({"name": "CloudWeb", "type": "Win32", "win32": {}})
+    _write_json(interface_path, interface)
+    tasks_path = installation / "ProtocolSpace.json"
+    tasks = json.loads(tasks_path.read_text())
+    for task in tasks["task"]:
+        task["controller"] = (
+            ["CloudWeb"] if task["name"] == "AutoEssence" else ["Win32-Front"]
+        )
+    tasks["pretask"].append({"name": "LaunchCloudWeb", "controller": ["CloudWeb"]})
+    _write_json(tasks_path, tasks)
+    shell = installation / "cloud-shell/maaend-cloud.exe"
+    shell.parent.mkdir()
+    shell.touch()
+    return installation
+
+
+@pytest.mark.parametrize("close", [False, True])
+async def test_cloud_web_starts_from_upstream_and_keeps_or_closes_only_its_shell(
+    cloud_web_installation, runtime, monkeypatch, close
+):
+    root = cloud_web_installation
+    runner = await _build_task(
+        root, [{"Info": {"IfQuickConfig": False}}], controller="CloudWeb", close=close
+    )
+    runner.script_config.Game.IfAutoUpdate = True
+    await runner.script_config.commit()
+    native_path = _write_queue(
+        root, runner, ("AutoEssence", "ProtocolSpace", "CloseGamePC")
+    )
+    queue_path = (
+        Path("data")
+        / runner.script_info.script_id
+        / "Default/ConfigFile/mxu-MaaEnd.json"
+    )
+    stale_queue = json.loads(queue_path.read_text())
+    source = stale_queue["instances"][0]
+    source["controllerName"] = "Win32-Front"
+    source["savedDevice"] = {"windowName": "Endfield"}
+    _write_json(queue_path, stale_queue)
+    native_before = native_path.read_bytes()
+    queue_before = queue_path.read_bytes()
+    emulator = _bound_emulator(runner, monkeypatch)
+    old_game_session = runner.game_session
+    read_client = Mock(side_effect=AssertionError("CloudWeb 不读取本地客户端路径"))
+    monkeypatch.setattr(expander, "client_executable_path", read_client)
+    close_shell = Mock(return_value=True)
+    shell = {"hwnd": 2, "pid": 3, "created_at": 4.0}
+    monkeypatch.setattr(auto_proxy, "find_cloud_shell", Mock(return_value=shell))
+    monkeypatch.setattr(auto_proxy, "close_cloud_shell", close_shell)
+
+    await asyncio.wait_for(runner.run(), timeout=5)
+
+    runtime.start_game.assert_not_awaited()
+    runtime.close_game.assert_not_awaited()
+    old_game_session.select.assert_not_awaited()
+    emulator.open.assert_not_awaited()
+    reader = MaaEndResourceLoader.get_loaded(root)
+    assert reader.get_options()["cloudWebTasks"] == ["AutoEssence"]
+    assert runner.script_info.user_list[0].status == "完成"
+    assert runtime.launch_controllers == ["CloudWeb"]
+    assert runtime.attached_devices == [None]
+    assert [[task["taskName"] for task in queue] for queue in runtime.launches] == [
+        ["__MXU_PRETASK__LaunchCloudWeb", "AutoEssence"]
+    ]
+    assert runtime.launches[0][0]["enabledByController"] == {"CloudWeb": True}
+    assert native_path.read_bytes() == native_before
+    assert queue_path.read_bytes() == queue_before
+    if close:
+        close_shell.assert_called_once_with(root, shell)
+    else:
+        close_shell.assert_not_called()
+
+
+async def test_cloud_web_reports_missing_shell(cloud_web_installation, runtime):
+    root = cloud_web_installation
+    runner = await _build_task(
+        root, [{"Info": {"IfQuickConfig": False}}], controller="CloudWeb"
+    )
+    _write_queue(root, runner, ("AutoEssence",))
+    (root / "cloud-shell/maaend-cloud.exe").unlink()
+    await asyncio.wait_for(runner.run(), timeout=5)
+    assert "缺少云终末地网页启动组件" in str(runner.error)
+    assert runtime.launches == []
+
+
+async def test_cloud_web_tracks_a_new_shell_and_keeps_it_for_login(
+    cloud_web_installation, runtime, monkeypatch
+):
+    root = cloud_web_installation
+    runner = await _build_task(
+        root, [{"Info": {"IfQuickConfig": False}}], controller="CloudWeb", close=True
+    )
+    _write_queue(root, runner, ("AutoEssence",))
+    shell = {"hwnd": 2, "pid": 3, "created_at": 4.0}
+    detect_shell = Mock(side_effect=[None, shell])
+    close_shell = Mock(return_value=True)
+    monkeypatch.setattr(auto_proxy, "find_cloud_shell", detect_shell)
+    monkeypatch.setattr(auto_proxy, "close_cloud_shell", close_shell)
+
+    async def login_prompt(worker, offsets):
+        # 模拟壳刚起来，MaaFramework 已记下登录识别，而 MXU 的弹窗还在等待用户。
+        worker.maaend_process_manager.launched_process = SimpleNamespace(
+            pid=10, returncode=None, stdout=asyncio.StreamReader()
+        )
+        worker.maaend_log_path.parent.mkdir(exist_ok=True)
+        worker.maaend_log_path.with_name("maafw.log").write_bytes(_WEB_LOGIN_HIT)
+        await _WAIT_MAAEND_STAGE(worker, offsets)
+        assert worker._cloud_shell_window == shell
+
+    monkeypatch.setattr(auto_proxy.AutoProxyTask, "_wait_maaend_stage", login_prompt)
+    await asyncio.wait_for(runner.run(), timeout=5)
+    user = runner.script_info.user_list[0]
+    assert len(runtime.launches) == 1
+    assert user.status == "异常"
+    assert "需要重新登录" in user.result
+    assert detect_shell.call_count == 2
+    close_shell.assert_not_called()
+
+
+_WEB_LOGIN_HIT = (
+    b'[INF] reco [result={"box":[490,240,100,25],'
+    b'"name":"__ScenePrivateCloudWebLoginRequired"}]\n'
+)
+
+
+@pytest.mark.parametrize("name", ["maafw.log", "maa.log"])
+def test_cloud_web_login_log_uses_new_complete_success_records(tmp_path, name):
+    log_path = tmp_path / name
+    log_path.write_bytes(_WEB_LOGIN_HIT)
+    reader = CloudWebLoginLog(tmp_path)
+    with log_path.open("ab") as log:
+        log.write(_WEB_LOGIN_HIT.replace(b"[490,240,100,25]", b"null"))
+        log.write(_WEB_LOGIN_HIT[:-1])
+        log.flush()
+        assert not reader.login_required()
+        log.write(b"\n")
+    assert reader.login_required()
+    assert not reader.login_required()
+    log_path.unlink()
+    log_path.write_bytes(_WEB_LOGIN_HIT)
+    assert reader.login_required()
 
 
 @pytest.mark.parametrize(

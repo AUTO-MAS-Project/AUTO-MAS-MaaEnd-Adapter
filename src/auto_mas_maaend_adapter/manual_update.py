@@ -38,7 +38,7 @@ from auto_mas_core.host.task_proxy_helpers import push_dispatch_log
 from auto_mas_core.host.utils import get_logger
 
 from .config import MaaEndConfig
-from .resource_loader import load_maaend_controller_protocol
+from .resource_loader import CLOUD_WEB_CONTROLLER, load_maaend_controller_protocol
 from .tools.update import ensure_game_updated
 
 logger = get_logger("终末地客户端更新")
@@ -78,6 +78,8 @@ class EndfieldUpdateWorker(ScriptConfigWorker):
         controller = str(config.Game.ControllerType or "").strip()
         if not controller:
             return "未选择 MaaEnd 控制器，请在托管编辑页选择控制器！"
+        if controller == CLOUD_WEB_CONTROLLER:
+            return "云终末地网页端由云服务更新，无需检查本地游戏客户端"
         try:
             protocol_name = await asyncio.to_thread(
                 load_maaend_controller_protocol, root_path, controller

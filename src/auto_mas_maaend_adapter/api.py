@@ -118,6 +118,9 @@ class MaaEndOptionsOut(OutBase):
     gameSettingControllers: list[str] = Field(
         default_factory=list, description="支持独立游戏显示设置的控制器"
     )
+    cloudWebTasks: list[str] = Field(
+        default_factory=list, description="当前 MaaEnd 声明支持云终末地网页端的任务"
+    )
     projectName: str = Field(default="mxu", description="MaaEnd 资源声明的项目名称")
     projectVersion: str = Field(default="", description="MaaEnd 资源声明的项目版本")
     autoCollectGroups: List[MaaEndAutoCollectGroup] = Field(
@@ -214,7 +217,8 @@ async def resolve_maaend_log_bundle(
         "先创建 MaaEnd 托管并设置 Info.Path 为已安装的 MaaEnd 目录，"
         "再用该托管的 scriptId 查询动态选项。"
         "根据 controllerTypes 判断控制器协议：Adb 需配置模拟器与实例，"
-        "Win32 需配置游戏路径。控制器、基质与采集选项使用返回的真实值；"
+        "本地 Windows 客户端需配置游戏路径，CloudWeb 使用 MaaEnd 自带的网页外壳。"
+        "控制器、基质与采集选项使用返回的真实值；"
         "检查返回的 code，查询失败时先处理错误，不要猜测选项。"
     ),
     operation_id="get_maaend_options_api_scripts_maaend_options_post",
@@ -232,6 +236,7 @@ async def get_maaend_options(
             crisisDrills=[ComboBoxItem(**item) for item in data["crisisDrills"]],
             launchGameControllers=data["launchGameControllers"],
             gameSettingControllers=data["gameSettingControllers"],
+            cloudWebTasks=data.get("cloudWebTasks", []),
             projectName=data["projectName"],
             projectVersion=data["projectVersion"],
             inventory=data.get("inventory"),

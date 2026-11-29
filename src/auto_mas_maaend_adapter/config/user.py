@@ -25,7 +25,7 @@ from copy import deepcopy
 from typing import Annotated, Any, ClassVar, Literal
 from uuid import UUID
 
-from auto_mas_core import UserEntry
+from auto_mas_core import UiVisibility, UserEntry, ui_visibility
 from auto_mas_core.host.config import (
     ConfigCollection,
     ConfigGroup,
@@ -59,6 +59,7 @@ from auto_mas_core.host.models_config_shared import (
 from auto_mas_core.host.utils import constants as _utils_constants
 from pydantic import Field, PrivateAttr
 
+from ..resource_loader import CLOUD_WEB_CONTROLLER
 from .plan import MaaEndPlanConfig
 
 
@@ -329,6 +330,19 @@ class MaaEndUserConfig(UserEntry):
     Notify_CustomWebhooks: ConfigCollection[Webhook] = collection(Webhook)
     _maaend_crisis_drills_labels: dict[str, str] = PrivateAttr(default_factory=dict)
     _maaend_server_options: list[dict[str, str]] = PrivateAttr(default_factory=list)
+
+    @ui_visibility("Info.Resource")
+    def _login_server_visibility(self) -> UiVisibility:
+        from .script import MaaEndConfig
+
+        collection = self.parent
+        script = collection.parent if collection is not None else None
+        if (
+            isinstance(script, MaaEndConfig)
+            and script.Game.ControllerType == CLOUD_WEB_CONTROLLER
+        ):
+            return UiVisibility.HIDE
+        return UiVisibility.SHOW
 
     def cache_maaend_resource(self, resource: dict[str, Any], controller: str) -> None:
         """缓存 MaaEnd 动态资源的展示文本。"""

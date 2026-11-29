@@ -59,6 +59,15 @@ def _failure_screenshot(arguments: dict[str, Any]) -> tuple[int, str]:
     return 0, json.dumps(str(screenshot) if screenshot else None)
 
 
+def _cloud_shell(action: str, arguments: dict[str, Any]) -> tuple[int, str]:
+    from .tools.cloud_shell import close_cloud_shell, find_cloud_shell
+
+    root = Path(arguments["root"])
+    if action == "maaend_cloud_shell_find":
+        return 0, json.dumps(find_cloud_shell(root))
+    return 0, json.dumps(close_cloud_shell(root, arguments["window"]))
+
+
 def _direct_launch(arguments: dict[str, Any]) -> tuple[int, str]:
     """按 MAS 直启入口拉起游戏客户端。"""
     from .tools.game_launcher import launch_game
@@ -131,6 +140,8 @@ def run_action(
         return _game_window(arguments)
     if action == "maaend_failure_screenshot":
         return _failure_screenshot(arguments)
+    if action in {"maaend_cloud_shell_find", "maaend_cloud_shell_close"}:
+        return _cloud_shell(action, arguments)
     if action == "maaend_direct_launch":
         return _direct_launch(arguments)
     if action == "maaend_launch":

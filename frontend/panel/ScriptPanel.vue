@@ -28,7 +28,10 @@ let contextRevision = 0
 let updateRevision = 0
 
 const controller = computed(() => String(value('Game', 'ControllerType') ?? ''))
-const win32 = computed(() => resources.value?.controllerTypes[controller.value] === 'Win32')
+const cloudWeb = computed(() => controller.value === 'CloudWeb')
+const win32 = computed(
+  () => !cloudWeb.value && resources.value?.controllerTypes[controller.value] === 'Win32'
+)
 const native = computed(
   () => resources.value?.launchGameControllers.includes(controller.value) ?? false
 )
@@ -56,8 +59,10 @@ type Field = {
   max?: number
   options?: string[]
 }
-const runFields: Field[] = [
-  { group: 'Run', name: 'AccountSwitchMethod', options: ['MAAEND', 'MAS'] },
+const runFields = computed<Field[]>(() => [
+  ...(cloudWeb.value
+    ? []
+    : [{ group: 'Run', name: 'AccountSwitchMethod', options: ['MAAEND', 'MAS'] }]),
   { group: 'Run', name: 'TaskTransitionMethod', options: ['NoAction', 'ExitGame'] },
   { group: 'Run', name: 'ProxyTimesLimit', type: 'number', min: 0, max: 9999 },
   ...['HardTimeLimit', 'RunTimeLimit', 'RunTimesLimit'].map(name => ({
@@ -68,7 +73,7 @@ const runFields: Field[] = [
     max: 9999,
   })),
   { group: 'Run', name: 'IfSaveLogBundle', type: 'checkbox' },
-]
+])
 const gameFields = computed<Field[]>(() => {
   if (!win32.value) return []
   const fields: Field[] = [
@@ -127,8 +132,14 @@ async function reload() {
 
 async function refreshUpdate() {
   const revision = ++updateRevision
+  if (cloudWeb.value) {
+    window.clearTimeout(pollTimer)
+    update.value = null
+    confirmingStop.value = undefined
+    return
+  }
   const current = await panel.editor<Update | null>('GET', '/update')
-  if (disposed || revision !== updateRevision) return
+  if (disposed || revision !== updateRevision || cloudWeb.value) return
   update.value = current
   if (!updateRunning.value || current?.taskId !== confirmingStop.value)
     confirmingStop.value = undefined
@@ -149,6 +160,7 @@ onMounted(
 watch(config, (_next, previous) => {
   if (Object.keys(previous).length) void reload().catch(panel.report)
 })
+watch(cloudWeb, () => void refreshUpdate().catch(panel.report))
 watch(
   () =>
     win32.value && launchMode.value !== 'MaaEnd' && !context.value?.launcher
@@ -196,7 +208,7 @@ function save(group: string, field: string, next: ConfigValue) {
 function chooseController(next: ConfigValue) {
   return panel.run(async () => {
     const changes = [{ group: 'Game', field: 'ControllerType', value: next }]
-    if (resources.value?.controllerTypes[String(next)] === 'Adb') {
+    if (next !== 'CloudWeb' && resources.value?.controllerTypes[String(next)] === 'Adb') {
       changes.push(
         { group: 'Game', field: 'Path', value: null },
         { group: 'Game', field: 'Arguments', value: '' },
@@ -291,7 +303,16 @@ function stopUpdate(taskId: string) {
         @change="chooseController"
       />
       <p v-else class="hint">{{ t('chooseInstall') }}</p>
-      <template v-if="win32">
+      <template v-if="cloudWeb">
+        <p class="hint">{{ t('cloudWebLaunchHint') }}</p>
+        <ConfigField
+          :label="t('CloseOnFinish')"
+          type="checkbox"
+          :value="value('Game', 'CloseOnFinish')"
+          @change="save('Game', 'CloseOnFinish', $event)"
+        />
+      </template>
+      <template v-else-if="win32">
         <div class="grid">
           <ConfigField
             :label="t('LaunchMode')"
@@ -411,7 +432,7 @@ function stopUpdate(taskId: string) {
       </div>
     </section>
   </fieldset>
-  <section v-if="win32 || update" class="card stack">
+  <section v-if="!cloudWeb && (win32 || update)" class="card stack">
     <h2>{{ t('gameUpdate') }}</h2>
     <fieldset class="grid" :disabled="disabled || updateRunning">
       <ConfigField
