@@ -24,6 +24,7 @@ import sys
 import tempfile
 import uuid
 from collections import deque
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -128,7 +129,14 @@ from .resource_loader import (
 from .tools import endfield_launcher as _service_endfield_launcher
 from .tools import replace_account_switch_task
 from .tools.backup_archive import archive_mas_runtime_backup, read_overlay_values
-from .tools.cloud_shell import CloudShellWindow, close_cloud_shell, find_cloud_shell
+from .tools.cloud_shell import (
+    CloudShellBinding,
+    CloudShellWindow,
+    bind_cloud_shell,
+    close_cloud_shell,
+    find_cloud_shell,
+    restore_cloud_shell_title,
+)
 from .tools.cloud_web_log import CloudWebLoginLog
 from .tools.game_launcher import verify_launcher_signature
 from .tools.launcher_start import (
@@ -546,7 +554,7 @@ class AutoProxyTask(AutoProxyWorker):
         self.check_result = "-"
         self.account_switch_task_name = ""
         self.color_match_failed_message: str | None = None
-        self._cloud_shell_window: CloudShellWindow | None = None
+        self._cloud_shell_binding: CloudShellBinding | None = None
         self._cloud_web_login_required = False
         self._cloud_web_login_log: CloudWebLoginLog | None = None
         self._cloud_web_login_text = ""
@@ -684,37 +692,136 @@ class AutoProxyTask(AutoProxyWorker):
     def _cloud_web(self) -> bool:
         return self.script_config.Game.ControllerType == CLOUD_WEB_CONTROLLER
 
-    async def _find_cloud_shell(self) -> CloudShellWindow | None:
+    async def _cloud_shell_action[T](
+        self, action: str, handler: Callable[..., T], **arguments: Any
+    ) -> T:
         root = self.maaend_root_path
         assert root is not None
         if (desktop := current_desktop_target()) is None:
-            return await asyncio.to_thread(find_cloud_shell, root)
-        code, window = await request_desktop_action(
+            return await asyncio.to_thread(handler, root, **arguments)
+        code, result = await request_desktop_action(
             desktop,
-            "maaend_cloud_shell_find",
-            {"root": str(root), "plugin_path": _PLUGIN_PATH},
+            f"maaend_cloud_shell_{action}",
+            {"root": str(root), "plugin_path": _PLUGIN_PATH, **arguments},
         )
         if code:
-            raise RuntimeError(f"无法确认桌面分身里的云终末地网页外壳：{window}")
-        return window
+            raise RuntimeError(f"无法操作桌面分身里的云终末地网页外壳：{result}")
+        return result
 
-    async def _close_cloud_shell(self) -> bool:
-        window = self._cloud_shell_window
-        if window is None or self._cloud_web_login_required:
-            return True
+    async def _find_cloud_shell(self) -> CloudShellWindow | None:
+        return await self._cloud_shell_action("find", find_cloud_shell)
+
+    async def _launch_cloud_shell(self, resource_name: str) -> None:
+        """先执行上游启动预任务，MaaEnd 随后按本轮指定的标题连接。"""
         root = self.maaend_root_path
         assert root is not None
+        interface = load_interface_model(root)
+        controller = next(
+            (
+                item
+                for item in interface.controller
+                if item.name == CLOUD_WEB_CONTROLLER
+            ),
+            None,
+        )
+        if controller is None:
+            raise RuntimeError("当前 MaaEnd 缺少 CloudWeb 控制器")
+        plans = _build_pretask_plans(
+            base_dir=root,
+            interface_model=interface,
+            controller=controller,
+            resource=_select_resource(interface, resource_name, controller),
+            selected_ids=[_CLOUD_WEB_LAUNCH_TASK],
+            task_options={},
+            i18n_mapping={},
+        )
+        if not plans:
+            raise RuntimeError("当前 MaaEnd 缺少可用的网页外壳启动预任务")
+
+        manager = ProcessManager()
+        try:
+            async with asyncio.timeout(330):
+                await manager.open_process(
+                    plans[0].executable,
+                    *plans[0].args,
+                    cwd=root,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    owned=False,
+                    desktop_root_only=True,
+                )
+                process = manager.launched_process
+                if process is None:
+                    raise RuntimeError("无法启动 MaaEnd 网页外壳的预任务")
+                if current_desktop_target() is None:
+                    output, _ = await process.communicate()
+                    code = process.returncode
+                else:
+                    code, output, _ = await process.wait_result()
+                    if code and process.stdout is not None:
+                        output = await process.stdout.read()
+        except TimeoutError as exc:
+            raise RuntimeError("等待云终末地网页外壳启动超时") from exc
+        finally:
+            await manager.kill()
+        if code != 0:
+            logger.error(
+                f"MaaEnd 云网页启动预任务失败：{output.decode(errors='replace')}"
+            )
+            raise RuntimeError(
+                "云终末地网页外壳启动失败，请检查 WebView2 运行时和 MaaEnd 的 debug/cloud-shell.log"
+            )
+
+    async def _prepare_cloud_web_window(self, instance: dict[str, Any]) -> None:
+        """给已核对的窗口设置本轮标题，将这个标题交给 MXU 精确匹配。"""
+        await self._release_cloud_shell_title()
+        point(self, "start_game")
+        window = await self._find_cloud_shell()
+        if window is None:
+            await self._launch_cloud_shell(instance.get("resourceName") or "")
+            window = await self._find_cloud_shell()
+        if window is None:
+            raise RuntimeError("找不到当前 MaaEnd 安装的云终末地网页外壳窗口")
+
+        self.game_start_attempted = True
+        title = f"MaaEnd CloudShell [AUTO-MAS {uuid.uuid4().hex}]"
+        binding = asyncio.create_task(
+            self._cloud_shell_action(
+                "bind", bind_cloud_shell, window=window, title=title
+            )
+        )
+        try:
+            self._cloud_shell_binding = await asyncio.shield(binding)
+        except asyncio.CancelledError:
+            # 窗口操作可能已经发出。等结果回来，交给收尾恢复标题。
+            await asyncio.gather(binding, return_exceptions=True)
+            if not binding.cancelled() and binding.exception() is None:
+                self._cloud_shell_binding = binding.result()
+            raise
+        # 这个窗口退出时，其他安装的壳不会匹配到本次的专用标题。
+        instance["savedDevice"] = {"windowName": self._cloud_shell_binding["title"]}
+
+    async def _release_cloud_shell_title(self) -> None:
+        binding = self._cloud_shell_binding
+        if binding is None:
+            return
+        self._cloud_shell_binding = None
+        try:
+            await self._cloud_shell_action(
+                "restore", restore_cloud_shell_title, binding=binding
+            )
+        except (OSError, RuntimeError) as error:
+            logger.warning(f"恢复云终末地网页外壳标题失败：{error}")
+
+    async def _close_cloud_shell(self) -> bool:
+        binding = self._cloud_shell_binding
+        if binding is None or self._cloud_web_login_required:
+            return True
         point(self, "stop_game")
         try:
-            if (desktop := current_desktop_target()) is None:
-                closed = await asyncio.to_thread(close_cloud_shell, root, window)
-            else:
-                code, result = await request_desktop_action(
-                    desktop,
-                    "maaend_cloud_shell_close",
-                    {"root": str(root), "window": window, "plugin_path": _PLUGIN_PATH},
-                )
-                closed = code == 0 and result is True
+            closed = await self._cloud_shell_action(
+                "close", close_cloud_shell, window=binding["window"]
+            )
         except (OSError, RuntimeError) as error:
             logger.warning(f"关闭云终末地网页外壳失败：{error}")
             closed = False
@@ -724,7 +831,7 @@ class AutoProxyTask(AutoProxyWorker):
             except (OSError, RuntimeError):
                 pass
         if closed:
-            self._cloud_shell_window = None
+            self._cloud_shell_binding = None
         else:
             message = "未能确认云终末地网页外壳已退出，请检查壳窗口"
             logger.warning(message)
@@ -1730,11 +1837,6 @@ class AutoProxyTask(AutoProxyWorker):
             # MXU 不透传前置程序输出，由 MAS 启动入口回传自己的启动结果。
             while True:
                 if self._cloud_web:
-                    if self._cloud_shell_window is None:
-                        try:
-                            self._cloud_shell_window = await self._find_cloud_shell()
-                        except (OSError, RuntimeError) as error:
-                            return str(error)
                     login_log = self._cloud_web_login_log
                     if login_log and await asyncio.to_thread(login_log.login_required):
                         self._cloud_web_login_required = True
@@ -1802,14 +1904,6 @@ class AutoProxyTask(AutoProxyWorker):
                     self.maaend_log_monitor.latest_time,
                     if_stream_end=True,
                 )
-                if (
-                    self._cloud_web
-                    and self._cloud_shell_window is None
-                    and self.cur_user_log.status == "MaaEnd 任务启动失败"
-                ):
-                    await self.cur_user_log.set_state(
-                        status="云终末地网页外壳启动失败，请检查 WebView2 运行时和 MaaEnd 的 debug/cloud-shell.log"
-                    )
             if queue_completed and process.returncode is None:
                 # 队列结束不代表成功；先解析结果，再关掉挂起进程，避免更新接管继续等它。
                 logger.warning("MaaEnd 队列已结束但进程未退出，正在中止脚本进程")
@@ -1998,14 +2092,9 @@ class AutoProxyTask(AutoProxyWorker):
                 if emulator is None:
                     await self.set_maaend(None)
                 has_runnable_task = self._has_runnable_task(cloud_adb=cloud_adb)
-                if has_runnable_task:
+                if has_runnable_task and not self._cloud_web:
                     self.game_start_attempted = True
-                    if self._cloud_web:
-                        # 确认现有窗口属于此安装；壳未打开时由 MXU 的预任务启动。
-                        self._cloud_shell_window = None
-                        self._cloud_shell_window = await self._find_cloud_shell()
-                        point(self, "start_game")
-                    elif emulator is None:
+                    if emulator is None:
                         await self._start_game(
                             preserve_running_game=keep_game_for_login_retry
                         )
@@ -2191,7 +2280,7 @@ class AutoProxyTask(AutoProxyWorker):
                 )
 
                 # 中止相关程序
-                await self.kill_managed_process()
+                await self.kill_managed_process(kill_game=not self._cloud_web)
 
                 # MXU 已退出，这次尝试的现场要赶在更新接管或下一次重试启动 MXU
                 # 之前取证，因为 MXU 一启动就会清空 debug/。
@@ -2258,7 +2347,7 @@ class AutoProxyTask(AutoProxyWorker):
         await self.cur_user_log.set_state(status=error_message)
 
         await self._take_failure_shot()
-        await self.kill_managed_process(kill_game=kill_game)
+        await self.kill_managed_process(kill_game=kill_game and not self._cloud_web)
 
         try:
             await Notify.send_notice(
@@ -2710,7 +2799,10 @@ class AutoProxyTask(AutoProxyWorker):
         # 配置前关闭可能未正常退出的脚本进程
         await self.maaend_process_manager.kill()
         if self._cloud_web:
-            await process.kill_process(self.maaend_exe_path, kill_tree=False)
+            if not await process.kill_process(self.maaend_exe_path, kill_tree=False):
+                raise RuntimeError(
+                    "无法退出当前安装的 MaaEnd，请关闭 MaaEnd 界面后重试"
+                )
         else:
             await process.kill_process(self.maaend_exe_path)
 
@@ -2812,6 +2904,12 @@ class AutoProxyTask(AutoProxyWorker):
             )
             maaend_instance["controllerName"] = CLOUD_WEB_CONTROLLER
             maaend_instance.pop("savedDevice", None)
+            maaend_instance["id"] = "automas"
+            maaend_instance["name"] = self.maaend_instance_name
+            maaend_set["instances"] = [maaend_instance]
+            maaend_set["lastActiveInstanceId"] = "automas"
+            # 首次加载的预设会覆盖活动实例，运行副本只能使用已绑定的实例。
+            maaend_set["presetInitialized"] = True
             # 只改本轮运行副本，来源配置中的本地任务与设备选择仍由配置快照保存。
             maaend_tasks[:] = [
                 task
@@ -2819,14 +2917,6 @@ class AutoProxyTask(AutoProxyWorker):
                 if task.get("taskName") in cloud_web_tasks
                 or task.get("taskName") == "__MXU_KILLPROC__"
             ]
-            _place_managed_task(
-                maaend_tasks,
-                task_name=_CLOUD_WEB_LAUNCH_TASK,
-                task_id="automas-launch-cloud-web",
-                controller_type=CLOUD_WEB_CONTROLLER,
-                enabled=True,
-                first=True,
-            )
 
         if_quick_config = self.cur_user_config.Info.IfQuickConfig
         if if_quick_config:
@@ -3366,6 +3456,9 @@ class AutoProxyTask(AutoProxyWorker):
         if self.script_config.Run.IfSaveLogBundle:
             settings["autoClearLogsOnLaunch"] = not self._bundle_failed
 
+        if self._cloud_web and self.task_dict:
+            await self._prepare_cloud_web_window(maaend_instance)
+
         _utils_io.write_file(self.maaend_set_path / "mxu-MaaEnd.json", maaend_set)
         _utils_io.mark_native_config_injected(
             Path.cwd() / f"data/{self.script_info.script_id}/Temp",
@@ -3738,16 +3831,25 @@ class AutoProxyTask(AutoProxyWorker):
         if not completed:
             # 总时限或异常可能绕过主循环失败分支；必须赶在关游戏/模拟器之前。
             await self._take_failure_shot()
-        self.keeps_game_on_finish = (
-            self.game_start_attempted
-            and completed
-            and not self.script_config.Game.CloseOnFinish
-            and self.expander.is_last_participating_user(self.cur_user_item)
-        )
+        if self._cloud_web:
+            self.keeps_game_on_finish = self.game_start_attempted and (
+                not self.script_config.Game.CloseOnFinish
+                or self._cloud_web_login_required
+            )
+        else:
+            self.keeps_game_on_finish = (
+                self.game_start_attempted
+                and completed
+                and not self.script_config.Game.CloseOnFinish
+                and self.expander.is_last_participating_user(self.cur_user_item)
+            )
         # 没有尝试启动游戏或模拟器时，仅结束脚本，保留用户已有的会话。
-        await self.kill_managed_process(
-            kill_game=self.game_start_attempted and not self.keeps_game_on_finish
-        )
+        try:
+            await self.kill_managed_process(
+                kill_game=self.game_start_attempted and not self.keeps_game_on_finish
+            )
+        finally:
+            await self._release_cloud_shell_title()
 
         # 失败日志包：主循环的失败分支已按尝试取证，这里补总时限、异常和更新会话这几条
         # 绕过主循环的收尾。必须排在后置脚本之前，脚本可能改动或删掉 debug/ 里的现场。

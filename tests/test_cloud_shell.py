@@ -1,5 +1,6 @@
-"""用 Windows 接口替身检查云网页端的窗口归属和关闭行为。"""
+"""用 Windows 接口替身检查云网页端的窗口归属、标题与关闭行为。"""
 
+import ctypes
 import json
 import sys
 from dataclasses import dataclass
@@ -12,14 +13,18 @@ import pytest
 
 from auto_mas_maaend_adapter.tools.cloud_shell import (
     CLOUD_SHELL_EXE,
+    bind_cloud_shell,
     close_cloud_shell,
     find_cloud_shell,
+    restore_cloud_shell_title,
 )
 
 _HWND = 321
 _PID = 765
 _CREATED = datetime(2026, 9, 1, 9, 30, 0, 123_000, tzinfo=UTC)
+_BOUND_TITLE = "MaaEnd CloudShell - 托管测试-a639330d"
 _WM_CLOSE = 0x10
+_WM_SETTEXT = 0x0C
 _WAIT_TIMEOUT = 258
 _QUERY_AND_WAIT = 0x1000 | 0x100000
 
@@ -31,6 +36,7 @@ class _WindowsError(Exception):
 @dataclass
 class _Window:
     pid: int = _PID
+    thread: int = 123
     class_name: str = "MaaEnd.CloudShell"
     title: str = "MaaEnd CloudShell - MaaEnd"
     on_desktop: bool = True
@@ -75,7 +81,7 @@ def desktop(monkeypatch, tmp_path):
     )
     api = SimpleNamespace(OpenProcess=Mock(side_effect=open_process))
     process = SimpleNamespace(
-        GetWindowThreadProcessId=lambda hwnd: (123, windows[hwnd].pid),
+        GetWindowThreadProcessId=lambda hwnd: (windows[hwnd].thread, windows[hwnd].pid),
         GetModuleFileNameEx=Mock(
             side_effect=lambda handle, _: str(handle.process.executable)
         ),
@@ -111,6 +117,38 @@ def desktop(monkeypatch, tmp_path):
         process=process,
         wait=event.WaitForSingleObject,
     )
+
+
+@pytest.fixture
+def user32(desktop, monkeypatch):
+    last_error = 0
+
+    def set_last_error(value):
+        nonlocal last_error
+        last_error = value
+
+    def read_title(hwnd, buffer, capacity):
+        title = desktop.windows[hwnd].title[: capacity - 1]
+        buffer.value = title
+        return len(title)
+
+    def send_title(hwnd, _message, _wparam, title, _flags, _timeout, result):
+        desktop.windows[hwnd].title = title
+        ctypes.cast(result, ctypes.POINTER(ctypes.c_size_t))[0] = 1
+        return 1
+
+    api = SimpleNamespace(
+        GetWindowTextLengthW=Mock(
+            side_effect=lambda hwnd: len(desktop.windows[hwnd].title)
+        ),
+        GetWindowTextW=Mock(side_effect=read_title),
+        SendMessageTimeoutW=Mock(side_effect=send_title),
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=api), raising=False)
+    monkeypatch.setattr(ctypes, "set_last_error", set_last_error, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: last_error, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", lambda error: OSError(error), raising=False)
+    return api
 
 
 def test_find_ignores_other_window_classes_and_processes_without_windows(desktop):
@@ -160,6 +198,185 @@ def test_find_reports_access_denied_as_an_actionable_error(desktop):
     desktop.api.OpenProcess.side_effect = _WindowsError("access denied")
     with pytest.raises(RuntimeError, match="无法核对.*手动关闭窗口后重试"):
         find_cloud_shell(desktop.root)
+
+
+def test_bind_round_trips_as_json_and_restores_full_title(desktop, user32):
+    original = "MaaEnd CloudShell - " + "原标题" * 200
+    desktop.windows[_HWND].title = original
+    window = find_cloud_shell(desktop.root)
+    desktop.windows[_HWND + 1] = _Window(pid=_PID + 1)
+
+    binding = bind_cloud_shell(desktop.root, window, _BOUND_TITLE)
+
+    assert json.loads(json.dumps(binding)) == {
+        "window": window,
+        "original_title": original,
+        "title": _BOUND_TITLE,
+    }
+    assert desktop.windows[_HWND].title == _BOUND_TITLE
+    assert desktop.windows[_HWND + 1].title == _Window().title
+    assert user32.GetWindowTextW.call_count == 2
+    hwnd, message, wparam, title, flags, timeout, _ = (
+        user32.SendMessageTimeoutW.call_args.args
+    )
+    assert (hwnd, message, wparam, title) == (_HWND, _WM_SETTEXT, 0, _BOUND_TITLE)
+    assert flags & 0x02 and flags & 0x20  # 目标无响应或窗口被销毁时返回。
+    assert not flags & 0x08  # 目标仍处理消息时也要限制等待时间。
+    assert 0 < timeout <= 5_000
+    assert desktop.handles[-1].process is desktop.processes[_PID]
+    desktop.handles[-1].Close.assert_called_once_with()
+
+    assert (
+        restore_cloud_shell_title(desktop.root, json.loads(json.dumps(binding))) is True
+    )
+    assert desktop.windows[_HWND].title == original
+    assert user32.SendMessageTimeoutW.call_args.args[:4] == (
+        _HWND,
+        _WM_SETTEXT,
+        0,
+        original,
+    )
+    user32.SendMessageTimeoutW.reset_mock()
+    assert restore_cloud_shell_title(desktop.root, binding) is False
+    user32.SendMessageTimeoutW.assert_not_called()
+
+
+@pytest.mark.parametrize("title", ["自定义标题", _BOUND_TITLE + chr(0) + "尾巴"])
+def test_bind_rejects_invalid_titles(desktop, user32, title):
+    window = find_cloud_shell(desktop.root)
+    with pytest.raises(RuntimeError, match="绑定标题必须以 MaaEnd CloudShell 开头"):
+        bind_cloud_shell(desktop.root, window, title)
+    user32.SendMessageTimeoutW.assert_not_called()
+
+
+def test_bind_reports_title_read_without_permission(desktop, user32):
+    window = find_cloud_shell(desktop.root)
+
+    def deny(*_):
+        ctypes.set_last_error(5)
+        return 0
+
+    user32.GetWindowTextW.side_effect = deny
+    with pytest.raises(RuntimeError, match="无法读取.*权限"):
+        bind_cloud_shell(desktop.root, window, _BOUND_TITLE)
+    user32.SendMessageTimeoutW.assert_not_called()
+    desktop.handles[-1].Close.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "error, reason", [(5, "拒绝修改.*权限"), (1460, "超时"), (0, "无响应")]
+)
+def test_bind_reports_window_message_failure(desktop, user32, error, reason):
+    window = find_cloud_shell(desktop.root)
+
+    def fail(*_):
+        ctypes.set_last_error(error)
+        return 0
+
+    user32.SendMessageTimeoutW.side_effect = fail
+    with pytest.raises(RuntimeError, match=reason):
+        bind_cloud_shell(desktop.root, window, _BOUND_TITLE)
+    user32.SendMessageTimeoutW.assert_called_once()
+    assert desktop.windows[_HWND].title == _Window().title
+    desktop.handles[-1].Close.assert_called_once_with()
+
+
+def test_bind_checks_window_message_result_and_reads_back_title(desktop, user32):
+    window = find_cloud_shell(desktop.root)
+    user32.SendMessageTimeoutW.side_effect = lambda *_: 1
+    with pytest.raises(RuntimeError, match="未接受窗口标题修改"):
+        bind_cloud_shell(desktop.root, window, _BOUND_TITLE)
+
+    def accepts_without_changing(*args):
+        ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_size_t))[0] = 1
+        return 1
+
+    user32.SendMessageTimeoutW.side_effect = accepts_without_changing
+    with pytest.raises(RuntimeError, match="读回.*标题不一致"):
+        bind_cloud_shell(desktop.root, window, _BOUND_TITLE)
+
+
+def test_bind_rolls_back_after_title_readback_fails_temporarily(desktop, user32):
+    window = find_cloud_shell(desktop.root)
+    actual_read = user32.GetWindowTextW.side_effect
+
+    def read(*args):
+        if user32.GetWindowTextW.call_count == 2:
+            ctypes.set_last_error(5)
+            return 0
+        return actual_read(*args)
+
+    user32.GetWindowTextW.side_effect = read
+    with pytest.raises(RuntimeError, match="无法读取.*权限"):
+        bind_cloud_shell(desktop.root, window, _BOUND_TITLE)
+    assert user32.SendMessageTimeoutW.call_count == 2
+    assert desktop.windows[_HWND].title == _Window().title
+
+
+@pytest.mark.parametrize("replacement", [_Window(pid=_PID + 1), _Window(thread=124)])
+def test_bind_rechecks_window_after_opening_its_process(desktop, user32, replacement):
+    window = find_cloud_shell(desktop.root)
+
+    def replace_window(handle, _):
+        desktop.windows[_HWND] = replacement
+        return str(handle.process.executable)
+
+    desktop.process.GetModuleFileNameEx.side_effect = replace_window
+    with pytest.raises(RuntimeError, match="窗口.*变化"):
+        bind_cloud_shell(desktop.root, window, _BOUND_TITLE)
+    user32.SendMessageTimeoutW.assert_not_called()
+
+
+def test_bind_detects_recycled_handle_even_when_title_readback_would_match(
+    desktop, user32
+):
+    window = find_cloud_shell(desktop.root)
+    send = user32.SendMessageTimeoutW.side_effect
+
+    def replace_while_sending(*args):
+        result = send(*args)
+        desktop.processes[_PID].exited = True
+        desktop.processes[_PID] = _Process(
+            desktop.root / CLOUD_SHELL_EXE,
+            created=_CREATED.replace(microsecond=234_000),
+        )
+        desktop.windows[_HWND] = _Window(title=_BOUND_TITLE)
+        return result
+
+    user32.SendMessageTimeoutW.side_effect = replace_while_sending
+    with pytest.raises(RuntimeError, match="窗口.*变化"):
+        bind_cloud_shell(desktop.root, window, _BOUND_TITLE)
+    user32.SendMessageTimeoutW.assert_called_once()
+    assert desktop.windows[_HWND].title == _BOUND_TITLE
+
+
+@pytest.mark.parametrize("changed", ["pid", "time", "path", "desktop", "title"])
+def test_restore_ignores_other_installations_recycled_windows_and_user_titles(
+    desktop, user32, tmp_path, changed
+):
+    window = find_cloud_shell(desktop.root)
+    binding = bind_cloud_shell(desktop.root, window, _BOUND_TITLE)
+    user32.SendMessageTimeoutW.reset_mock()
+    # 另一个窗口即使标题相同，也不能用来恢复。
+    desktop.windows[_HWND + 1] = _Window(title=_BOUND_TITLE, pid=_PID + 1)
+    current = desktop.windows[_HWND]
+    if changed == "pid":
+        desktop.windows[_HWND] = _Window(title=_BOUND_TITLE, pid=_PID + 1)
+    elif changed == "time":
+        desktop.processes[_PID] = _Process(
+            desktop.root / CLOUD_SHELL_EXE,
+            created=_CREATED.replace(microsecond=234_000),
+        )
+    elif changed == "path":
+        desktop.processes[_PID].executable = tmp_path / "other" / CLOUD_SHELL_EXE
+    elif changed == "desktop":
+        current.on_desktop = False
+    elif changed == "title":
+        current.title = "MaaEnd CloudShell - 用户改过的标题"
+
+    assert restore_cloud_shell_title(desktop.root, binding) is False
+    user32.SendMessageTimeoutW.assert_not_called()
+    assert desktop.windows[_HWND + 1].title == _BOUND_TITLE
 
 
 def test_close_sends_only_wm_close_to_verified_window_and_waits_on_its_process(desktop):
