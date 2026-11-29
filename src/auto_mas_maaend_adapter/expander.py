@@ -138,11 +138,14 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         candidate = await script_update.check_update(config.Info.Path, config)
         if isinstance(candidate, str):
             return []
+        # 有 CDK 的普通候选由专项在实际下载时申请一次性链接；通用预取不下载
+        # GitHub 全量包代替它。原生回执恢复仍使用精确匹配的官方资产。
+        if not candidate.recover_native and script_update.mirror_cdk(config):
+            return []
         return [
             DownloadRequest(
                 url=candidate.url,
                 content_hash=candidate.digest or None,
-                downloader="builtin" if candidate.source == "MirrorChyan" else None,
             )
         ]
 

@@ -199,14 +199,17 @@ class UpdateDownload:
     recover_native: bool = False
 
 
-async def check_update(root: Path, config: MaaEndConfig) -> UpdateDownload | str:
-    """只读安装身份、回执并查询发行包，不分配下载目录或安装工作。"""
-    channel = config.Update.Channel
-    effective_cdk = (
+def mirror_cdk(config: MaaEndConfig) -> str:
+    """按托管优先、全局兜底解析 Mirror 酱凭据，不发网络请求。"""
+    return (
         config.Update.MirrorChyanCDK.strip()
         or Config.setting.Update.MirrorChyanCDK.strip()
     )
-    proxy = Config.proxy
+
+
+async def check_update(root: Path, config: MaaEndConfig) -> UpdateDownload | str:
+    """只读安装身份、回执及官方发行包，不申请 Mirror 酱下载授权。"""
+    channel = config.Update.Channel
     downloader = "fluxdown" if Config.setting.Update.FluxdownTakeoverAll else "builtin"
     original = None
     try:
@@ -266,37 +269,6 @@ async def check_update(root: Path, config: MaaEndConfig) -> UpdateDownload | str
                 "不会自动降级"
             ) from error
         target = verified_target
-    # 当前版本高于所选通道时只用精确匹配的 GitHub 官方包恢复可信回执；
-    # Mirror 酱提供的是通道最新包，不能假定其中含有该历史版本。
-    cdk = "" if recover_native else (effective_cdk)
-    source = "GitHub"
-    if cdk and config.Update.PackageMode != "incremental":
-        payload = await request_mirror_resource(
-            "MaaEnd",
-            params={
-                "cdk": cdk,
-                "os": "win",
-                "arch": "x64" if arch == "x86_64" else "arm64",
-                "channel": channel,
-            },
-            proxy=proxy,
-        )
-        data = payload.get("data", {})
-        if (
-            data.get("update_type") != "full"
-            or Version(str(data.get("version_name", ""))) != target
-        ):
-            raise ValueError("Mirror 酱完整包版本与官方发行版本不一致")
-        url = str(data.get("url", ""))
-        parsed = urlsplit(url)
-        if (
-            parsed.scheme != "https"
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-        ):
-            raise ValueError("Mirror 酱下载地址无效")
-        source = "MirrorChyan"
     return UpdateDownload(
         original,
         target,
@@ -305,7 +277,7 @@ async def check_update(root: Path, config: MaaEndConfig) -> UpdateDownload | str
         url,
         size,
         digest,
-        source,
+        "GitHub",
         downloader,
         recover_native,
     )
@@ -328,14 +300,8 @@ async def prepare_update(
     source, downloader, proxy = candidate.source, candidate.downloader, Config.proxy
     current = original[0] if original is not None else Version("0")
     channel = config.Update.Channel
-    cdk = (
-        ""
-        if candidate.recover_native
-        else (
-            config.Update.MirrorChyanCDK.strip()
-            or Config.setting.Update.MirrorChyanCDK.strip()
-        )
-    )
+    # 原生升级后的恢复只接受当前版本的 GitHub 官方资产，而非通道最新包。
+    cdk = "" if candidate.recover_native else mirror_cdk(config)
     # 每次独立暂存，不覆盖取消尚未确认的下载目标；恢复时也不依赖缓存内容。
     import tempfile
 
@@ -359,7 +325,7 @@ async def prepare_update(
             progress=progress,
         )
         if not rebuilt:
-            if cdk and source != "MirrorChyan":
+            if cdk:
                 payload = await request_mirror_resource(
                     "MaaEnd",
                     params={
