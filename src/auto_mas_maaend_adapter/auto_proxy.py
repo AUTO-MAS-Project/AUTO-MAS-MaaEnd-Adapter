@@ -3243,9 +3243,8 @@ class AutoProxyTask(AutoProxyWorker):
                 try:
                     task_name = ""
                     completed_task_names: set[str] = set()
-                    task_index = {
-                        k: {"index": 0, "list": list(v.keys())}
-                        for k, v in self.task_dict.items()
+                    task_results: dict[str, list[bool]] = {
+                        name: [] for name in self.task_dict
                     }
                     for log_line in self.cur_user_log.content:
                         match = re.search(r"任务开始:\s*(.+)", log_line)
@@ -3254,39 +3253,30 @@ class AutoProxyTask(AutoProxyWorker):
                             task_name in self.task_dict
                             and f"任务完成: {task_name}" in log_line
                         ):
-                            slot = task_index[task_name]
-                            if slot["index"] < len(slot["list"]):
-                                target_id = slot["list"][slot["index"]]
-                                slot["index"] += 1
-                            else:
-                                if len(slot["list"]) > 1:
-                                    logger.warning(
-                                        f"MaaEnd 日志中的任务「{task_name}」多出的完成记录无法对应到实例，按未完成处理"
-                                    )
-                                    continue
-                                remaining = [
-                                    task_id
-                                    for task_id in slot["list"]
-                                    if self.task_dict[task_name][task_id]
-                                ]
-                                if not remaining:
-                                    logger.warning(
-                                        f"MaaEnd 日志中的任务「{task_name}」完成次数超过配置实例数，忽略多出的终态"
-                                    )
-                                    continue
-                                target_id = remaining[0]
-                                slot["index"] = len(slot["list"])
-                            self.task_dict[task_name][target_id] = False
-                            completed_task_names.add(
-                                self.task_name_map.get(task_name, task_name)
-                            )
+                            task_results[task_name].append(True)
                         elif (
-                            task_name in task_index
+                            task_name in task_results
                             and f"任务失败: {task_name}" in log_line
-                            and task_index[task_name]["index"]
-                            < len(task_index[task_name]["list"])
                         ):
-                            task_index[task_name]["index"] += 1
+                            task_results[task_name].append(False)
+
+                    # 日志只有任务名，没有实例 ID。先收齐终态，避免在发现重试
+                    # 造成超量记录之前，就已把某个实例的成功写给另一个实例。
+                    for task_name, results in task_results.items():
+                        task_ids = list(self.task_dict[task_name])
+                        if len(task_ids) > 1 and len(results) > len(task_ids):
+                            logger.warning(
+                                f"MaaEnd 日志中的任务「{task_name}」终态数超过配置实例数，无法确认归属，保留同名实例待补跑"
+                            )
+                            continue
+                        if len(task_ids) == 1:
+                            results = [any(results)]
+                        for target_id, completed in zip(task_ids, results):
+                            if completed:
+                                self.task_dict[task_name][target_id] = False
+                                completed_task_names.add(
+                                    self.task_name_map.get(task_name, task_name)
+                                )
 
                     if self.cur_user_config.Info.IfQuickConfig:
                         await self._mark_daily_once_tasks_completed(

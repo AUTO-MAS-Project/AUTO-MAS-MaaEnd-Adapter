@@ -341,7 +341,13 @@ async def test_stage_queue_keeps_each_task_independent(
 
 
 @pytest.mark.parametrize(
-    "scenario", ["single_retry", "separate_instances", "ambiguous_extra"]
+    "scenario",
+    [
+        "single_retry",
+        "separate_instances",
+        "ambiguous_extra",
+        "ambiguous_extra_failure",
+    ],
 )
 async def test_duplicate_task_terminals_keep_retry_ids(
     installation, runtime, monkeypatch, scenario
@@ -371,8 +377,10 @@ async def test_duplicate_task_terminals_keep_retry_ids(
             results = ["失败", "完成"]
         elif first and scenario == "ambiguous_extra":
             results = ["完成", "失败", "完成"]
+        elif first and scenario == "ambiguous_extra_failure":
+            results = ["失败", "完成", "失败"]
         else:
-            results = ["完成"]
+            results = ["完成"] * len(runtime.launches[-1])
         lines = [
             line
             for result in results
@@ -386,8 +394,8 @@ async def test_duplicate_task_terminals_keep_retry_ids(
     expected = [ids]
     if scenario == "separate_instances":
         expected.append(["idA"])
-    elif scenario == "ambiguous_extra":
-        expected.append(["idB"])
+    elif scenario in {"ambiguous_extra", "ambiguous_extra_failure"}:
+        expected.append(ids)
     assert [
         [task["id"] for task in attempt] for attempt in runtime.launches
     ] == expected
