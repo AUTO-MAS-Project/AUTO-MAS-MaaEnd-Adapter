@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auto-mas-maaend-adapter"
-version = "0.1.0"
+version = "0.1.1"
 description = "MaaEnd specialized script adapter for AUTO-MAS"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -28,7 +28,7 @@ Repository = "https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaEnd-Adapter"
 where = ["src"]
 
 [tool.setuptools.package-data]
-auto_mas_maaend_adapter = ["ui/*", "ui/**/*", "i18n/*.json", "auto_mas_icon.png"]
+auto_mas_maaend_adapter = ["ui/*", "ui/**/*", "i18n/*.json", "auto_mas_icon.png", "issue-report.json"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
