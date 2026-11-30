@@ -23,9 +23,21 @@ const context = shallowRef<Context>()
 const resources = shallowRef<ResourceOptions>()
 let contextRevision = 0
 const task = computed(() => config.value.Task ?? {})
+const cloudWeb = computed(() => context.value?.controller === 'CloudWeb')
 const supported = computed(
   () =>
-    !resources.value || resources.value.controllerTypes[context.value?.controller ?? ''] === 'Win32'
+    cloudWeb.value ||
+    !resources.value ||
+    resources.value.controllerTypes[context.value?.controller ?? ''] === 'Win32'
+)
+const cloudWebTasks = computed(() => new Set(resources.value?.cloudWebTasks))
+function canConfigureTask(name: string) {
+  return !cloudWeb.value || cloudWebTasks.value.has(name)
+}
+const visibleTaskGroups = computed(() =>
+  Object.entries(taskGroups)
+    .map(([group, names]) => ({ group, names: names.filter(canConfigureTask) }))
+    .filter(({ names }) => names.length)
 )
 const sanityPlan = computed(() => context.value?.plans[context.value.sanityMode])
 const essencePlan = computed(() => context.value?.plans[context.value.essenceMode])
@@ -40,7 +52,9 @@ const dailyOnce = computed(() => {
   const tasks: unknown[] = JSON.parse((task.value.DailyOnceTasks as string) ?? '[]')
   return tasks.filter((task): task is string => typeof task === 'string' && task.length > 0)
 })
-const dailyChoices = computed(() => choices([...new Set([...dailyTasks, ...dailyOnce.value])], t))
+const dailyChoices = computed(() =>
+  choices([...new Set([...dailyTasks, ...dailyOnce.value])].filter(canConfigureTask), t)
+)
 
 async function reload() {
   const revision = ++contextRevision
@@ -68,6 +82,17 @@ watch(config, (_next, previous) => {
 
 function save(field: string, value: ConfigValue) {
   return panel.run(() => panel.saveField('Task', field, value))
+}
+
+function saveDailyOnce(value: ConfigValue) {
+  const selected = value as string[]
+  const next = cloudWeb.value
+    ? [
+        ...dailyOnce.value.filter(name => !canConfigureTask(name) || selected.includes(name)),
+        ...selected.filter(name => !dailyOnce.value.includes(name)),
+      ]
+    : selected
+  return save('DailyOnceTasks', JSON.stringify(next))
 }
 
 function saveProtocol(field: string, value: ConfigValue) {
@@ -126,7 +151,8 @@ function importConfig() {
     </div>
     <p v-if="!context.path" class="hint">{{ t('chooseInstall') }}</p>
     <p v-else-if="!supported" class="hint">{{ t('win32Only') }}</p>
-    <p v-if="resources?.servers.length && supported" class="hint">
+    <p v-if="cloudWeb" class="hint">{{ t('cloudWebAccountHint') }}</p>
+    <p v-else-if="resources?.servers.length && supported" class="hint">
       {{ t('servers') }} ·
       {{
         resources.servers
@@ -135,9 +161,9 @@ function importConfig() {
       }}
     </p>
     <template v-if="context.quickConfig && supported">
-      <section class="card stack">
+      <section v-if="visibleTaskGroups.length || dailyChoices.length" class="card stack">
         <h2>{{ t('tasks') }}</h2>
-        <div v-for="(names, group) in taskGroups" :key="group" class="stack">
+        <div v-for="{ group, names } in visibleTaskGroups" :key="group" class="stack">
           <h3>{{ t(group) }}</h3>
           <div class="grid">
             <ConfigField
@@ -150,7 +176,7 @@ function importConfig() {
             />
           </div>
         </div>
-        <div v-if="task.IfSeizeDeliveryJobs" class="grid">
+        <div v-if="task.IfSeizeDeliveryJobs && canConfigureTask('SeizeDeliveryJobs')" class="grid">
           <ConfigField
             :label="t('SeizeDeliveryJobsCommissionSource')"
             :options="choices(['Unlimited', 'WulingCity', 'TestArea'], t)"
@@ -168,13 +194,14 @@ function importConfig() {
           />
         </div>
         <ConfigField
+          v-if="dailyChoices.length"
           :label="t('DailyOnceTasks')"
           :value="dailyOnce"
           :groups="[{ label: t('tasks'), value: 'tasks', options: dailyChoices }]"
-          @change="save('DailyOnceTasks', JSON.stringify($event))"
+          @change="saveDailyOnce"
         />
       </section>
-      <section class="card stack">
+      <section v-if="canConfigureTask('ProtocolSpace')" class="card stack">
         <h2>{{ t('ProtocolSpace') }}</h2>
         <ConfigField
           :label="t('ProtocolSpace')"
@@ -213,7 +240,7 @@ function importConfig() {
           <p v-else class="hint">{{ t('nativeHint') }}</p>
         </template>
       </section>
-      <section class="card stack">
+      <section v-if="canConfigureTask('AutoEssence')" class="card stack">
         <h2>{{ t('AutoEssence') }}</h2>
         <ConfigField
           :label="t('AutoEssence')"
@@ -242,7 +269,7 @@ function importConfig() {
           </div>
         </template>
       </section>
-      <section class="card stack">
+      <section v-if="canConfigureTask('AutoCollect')" class="card stack">
         <h2>{{ t('AutoCollect') }}</h2>
         <ConfigField
           :label="t('AutoCollect')"

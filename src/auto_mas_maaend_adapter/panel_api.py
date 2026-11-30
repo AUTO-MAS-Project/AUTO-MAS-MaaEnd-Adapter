@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from .api import MaaEndOptionsOut, MaaEndService
 from .config import MaaEndConfig, MaaEndPlanConfig, MaaEndUserConfig
 from .config_service import MaaEndConfigService
-from .resource_loader import get_loaded_maaend_options
+from .resource_loader import CLOUD_WEB_CONTROLLER, get_loaded_maaend_options
 
 PLUGIN_ID = "maaend_adapter"
 router = APIRouter()
@@ -72,10 +72,11 @@ PlanPanel = Annotated[MaaEndPlanConfig, Depends(_plan_panel)]
 
 @router.get("/editor/script/{script_id}")
 async def script_context(script: ScriptPanel):
+    cloud_web = script.Game.ControllerType == CLOUD_WEB_CONTROLLER
     return {
         "path": script.Info.Path,
-        "executable": client_executable_path(script),
-        "launcher": client_launcher_path(script),
+        "executable": None if cloud_web else client_executable_path(script),
+        "launcher": None if cloud_web else client_launcher_path(script),
     }
 
 
@@ -87,6 +88,8 @@ class LauncherPatch(BaseModel):
 async def update_launcher(script: ScriptPanel, patch: LauncherPatch):
     if script.is_locked:
         raise HTTPException(409, "托管正在运行")
+    if script.Game.ControllerType == CLOUD_WEB_CONTROLLER:
+        raise HTTPException(422, "云终末地网页端使用 MaaEnd 自带的网页外壳")
     if client_executable_path(script) is None:
         raise HTTPException(422, "请先绑定终末地客户端")
     try:

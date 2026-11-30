@@ -11,6 +11,7 @@ from app.api import plan_router, plugin_router
 from app.api._config_editors import config_detail_ui
 from app.config import ConfigCollection, config_manager
 from app.core import Config, Plugin
+from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.i18n import I18nManager
 from app.models.config import PluginRecord, PluginRegistryCollection
 from app.models.schema import DeclarativeBlockOut, HostBlockOut, PluginBlockOut
@@ -139,6 +140,9 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     await plans.activate()
     record = await register_enabled_plugin(monkeypatch)
     adapter = Adapter()
+    adapter.bind_background_tasks(
+        BackgroundTaskRegistry().register_group(NAME, max_running=1, max_retained=1)
+    )
     record._plugin_cls = Adapter
     record._plugin = adapter
     monkeypatch.setattr(config, "ScriptConfig", scripts)
@@ -215,6 +219,14 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     assert any(
         hint["field"] == "Key" and hint["editable"] for hint in plan_ui.hints["ALL"]
     )
+    resource_before = user.Info.Resource
+    script.Game.ControllerType = "CloudWeb"
+    await script.commit()
+    assert not any(hint["field"] == "Resource" for hint in user._get_ui_hints()["Info"])
+    script.Game.ControllerType = "Win32-Front"
+    await script.commit()
+    assert any(hint["field"] == "Resource" for hint in user._get_ui_hints()["Info"])
+    assert user.Info.Resource == resource_before
 
     prefix = f"/api/plugin/{NAME}"
     async with AsyncClient(

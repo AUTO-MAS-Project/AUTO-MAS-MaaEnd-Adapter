@@ -43,6 +43,16 @@ MaaEnd 是《明日方舟：终末地》的 MaaFramework PI V2 项目，外置�
 - 已安装的 MaaEnd（MXU）及其 `config/mxu-MaaEnd.json`。
 - 游戏、模拟器、窗口与账号切换相关功能需要 Windows；配置读写与单元测试可在 Linux 运行。
 
+### 云终末地网页端
+
+使用带网页壳的 Windows 版 MaaEnd，在托管设置中选择 `CloudWeb`。可以把游戏目标留空。
+托管会通过 MaaEnd 打开安装目录中的 `cloud-shell/maaend-cloud.exe`，
+也可以使用同一安装目录已经打开的壳窗口。
+
+首次使用时，在 MaaEnd 中执行「启动游戏（网页）」，在壳窗口手动登录。
+托管使用该窗口当前登录的账号。选一个托管账号，留空账号 ID，并选择 MaaEnd 支持网页端的任务。
+登录状态失效时，在壳窗口重新登录后再运行。
+
 ## 安装
 
 请在已迁移 MaaEnd 的 AUTO-MAS 中通过插件中心安装 `auto-mas-maaend-adapter`。
