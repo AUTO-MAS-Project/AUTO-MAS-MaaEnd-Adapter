@@ -11,12 +11,27 @@
         "defaultReuseDirectory": "maaend",
         "projectIdentityFile": "interface.json",
         "debugDirectory": "debug",
-        "rootLogExtensions": [".log", ".dmp"],
-        "nestedLogExtensions": [".log", ".json", ".dmp"],
+        "rootLogExtensions": [
+          ".log",
+          ".dmp"
+        ],
+        "nestedLogExtensions": [
+          ".log",
+          ".json",
+          ".dmp"
+        ],
         "configurationDirectory": "config",
-        "imageDirectories": ["on_error", "vision"],
-        "imageExtensions": [".png", ".jpg", ".jpeg"]
-      }
+        "imageDirectories": [
+          "on_error",
+          "vision"
+        ],
+        "imageExtensions": [
+          ".png",
+          ".jpg",
+          ".jpeg"
+        ]
+      },
+      "displayName": "MaaEnd"
     }
   ]
 }
