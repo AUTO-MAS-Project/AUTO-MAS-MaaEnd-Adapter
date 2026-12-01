@@ -109,16 +109,15 @@ class MaaEndConfig(ScriptEntry):
 
         @field_validator("LauncherPath", mode="before")
         @classmethod
-        def validate_launcher_path(
-            cls, path: str | NativePath | None, info: ValidationInfo
-        ) -> str | NativePath | None:
+        def validate_launcher_path(cls, path: object, info: ValidationInfo) -> object:
             from ..tools.endfield_launcher import is_launcher_exe
 
-            if (
-                info.context
-                and info.context.get("config_update")
-                and path
-                and not is_launcher_exe(NativePath(path))
+            if not info.context or not info.context.get("config_update"):
+                return path
+            if path is None or (isinstance(path, str) and not path.strip()):
+                return path
+            if not isinstance(path, (str, NativePath)) or not is_launcher_exe(
+                NativePath(path)
             ):
                 raise ValueError(
                     "终末地启动器路径无效，请选择鹰角官方启动器 Launcher.exe 或 Games.exe"
@@ -282,9 +281,11 @@ class MaaEndConfig(ScriptEntry):
             and game.get("LaunchMode") == "Client"
             and game.get("ControllerType") != CLOUD_WEB_CONTROLLER
             and isinstance(info, dict)
-            and info.get("Path")
+            and (
+                root := self.InfoFields.model_validate({"Path": info.get("Path")}).Path
+            )
+            is not None
         ):
-            root = NativePath(info["Path"])
             options = await asyncio.to_thread(try_load_maaend_options, root)
             if options is not None:
                 game["LaunchMode"] = (

@@ -109,3 +109,50 @@ def test_invalid_launcher_is_rejected_when_validating_a_patch(tmp_path):
     exe.touch()
     with pytest.raises(ValidationError, match="终末地启动器路径无效"):
         MaaEndConfig.parse_patch({"Game": {"LauncherPath": str(exe)}})
+
+
+@pytest.mark.parametrize("invalid_path", [123, None, ""])
+async def test_bad_legacy_install_path_does_not_block_other_managed_configs(
+    monkeypatch, tmp_path_factory, invalid_path
+):
+    missing, healthy = uuid4(), uuid4()
+    install = tmp_path_factory.mktemp("valid-install")
+    probes = []
+
+    def load_options(root):
+        probes.append(root)
+        return {"launchGameControllers": ["Win32-Front"]}
+
+    monkeypatch.setattr(resource_loader, "try_load_maaend_options", load_options)
+    legacy_game = {"LaunchMode": "Client", "ControllerType": "Win32-Front"}
+    scripts = ConfigCollection.build(
+        [MaaEndConfig],
+        payload={
+            "order": [
+                {"uid": str(uid), "type": "MaaEndConfig"} for uid in (missing, healthy)
+            ],
+            "data": {
+                str(missing): {"Info": {"Path": invalid_path}, "Game": legacy_game},
+                str(healthy): {"Info": {"Path": str(install)}, "Game": legacy_game},
+            },
+        },
+    )
+    await scripts.activate()
+
+    assert scripts[missing].Info.Path is None
+    assert scripts[missing].Game.LaunchMode == "Client"
+    assert scripts[healthy].Game.LaunchMode == "MaaEnd"
+    assert probes == [install.resolve()]
+
+
+@pytest.mark.parametrize("path", [None, ""])
+def test_launcher_can_be_cleared_when_validating_a_patch(path):
+    assert (
+        MaaEndConfig.parse_patch({"Game": {"LauncherPath": path}}).Game.LauncherPath
+        is None
+    )
+
+
+def test_non_string_launcher_path_gives_a_validation_error():
+    with pytest.raises(ValidationError, match="终末地启动器路径无效"):
+        MaaEndConfig.parse_patch({"Game": {"LauncherPath": 123}})
