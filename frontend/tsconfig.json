@@ -7,5 +7,5 @@
     "skipLibCheck": true,
     "types": ["vite/client"]
   },
-  "include": ["panel/**/*.ts", "panel/**/*.vue"]
+  "include": ["panel/**/*.ts", "panel/**/*.d.ts", "panel/**/*.vue"]
 }

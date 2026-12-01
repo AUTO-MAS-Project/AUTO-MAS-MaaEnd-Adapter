@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { useId } from 'vue'
-import { input, selection, type ConfigValue } from './bridge'
+import { computed, ref, watch } from 'vue'
+import { SwitchTile } from '@auto-mas/ui'
+import type { ConfigValue } from './bridge'
 import type { Option, OptionGroup } from './options'
 
 const props = defineProps<{
@@ -15,94 +16,170 @@ const props = defineProps<{
   step?: number
   nullable?: boolean
   disabled?: boolean
+  hideLabel?: boolean
+  error?: string
 }>()
 const emit = defineEmits<{ change: [value: ConfigValue] }>()
-const id = useId()
 
-function change(event: Event) {
-  const field = input(event)
-  if (props.type === 'number' && !field.checkValidity()) {
-    field.reportValidity()
-    return
+function toNumber(val: ConfigValue | undefined): number | null {
+  if (typeof val === 'number' && !Number.isNaN(val)) return val
+  if (typeof val === 'string' && val.trim() !== '') {
+    const parsed = Number(val)
+    return Number.isNaN(parsed) ? null : parsed
   }
-  if (props.type === 'password' && !field.value) return
-  emit(
-    'change',
-    props.type === 'number'
-      ? field.valueAsNumber
-      : props.nullable && !field.value
-        ? null
-        : field.value
-  )
-  if (props.type === 'password') field.value = ''
+  return null
 }
 
-function select(event: Event) {
-  const field = selection(event)
-  if (!field.multiple) {
-    const next = field.value
-    field.value = typeof props.value === 'string' ? props.value : ''
-    emit('change', next)
-    return
+const textDraft = ref(String(props.value ?? ''))
+const numberDraft = ref<number | null>(toNumber(props.value))
+const passwordDraft = ref('')
+
+watch(
+  () => props.value,
+  next => {
+    textDraft.value = String(next ?? '')
+    numberDraft.value = toNumber(next)
   }
-  const next = Array.from(field.selectedOptions, item => item.value)
-  for (const option of field.options) {
-    option.selected = Array.isArray(props.value) && props.value.includes(option.value)
-  }
+)
+
+const hasUnknownOption = computed(
+  () =>
+    typeof props.value === 'string' &&
+    props.value.length > 0 &&
+    !!props.options &&
+    !props.options.some(option => option.value === props.value)
+)
+
+const selectValue = computed(() =>
+  typeof props.value === 'string' && props.value.length > 0 ? props.value : undefined
+)
+
+const multiValue = computed(() => (Array.isArray(props.value) ? (props.value as string[]) : []))
+
+function commitText() {
+  const next = props.nullable && !textDraft.value ? null : textDraft.value
+  if (next === props.value) return
   emit('change', next)
+}
+
+function commitNumber() {
+  if (numberDraft.value === null || Number.isNaN(numberDraft.value)) return
+  if (props.min !== undefined && numberDraft.value < props.min) return
+  if (props.max !== undefined && numberDraft.value > props.max) return
+  if (numberDraft.value === toNumber(props.value)) return
+  emit('change', numberDraft.value)
+}
+
+function commitPassword() {
+  if (!passwordDraft.value) return
+  const next = passwordDraft.value
+  passwordDraft.value = ''
+  emit('change', next)
+}
+
+function handleSingleSelect(next: unknown) {
+  if (typeof next !== 'string' || next === props.value) return
+  emit('change', next)
+}
+
+function handleMultiSelect(next: unknown) {
+  const values = Array.isArray(next) ? next.map(String) : []
+  emit('change', values)
 }
 </script>
 
 <template>
-  <label v-if="type === 'checkbox'" class="switch-tile" :title="label">
-    <input
-      type="checkbox"
-      :checked="value === true"
+  <SwitchTile
+    v-if="type === 'checkbox'"
+    :title="label"
+    :checked="value === true"
+    :disabled="disabled"
+    @change="(checked: boolean) => emit('change', checked)"
+  />
+  <a-form-item
+    v-else
+    :validate-status="error ? 'error' : undefined"
+    :help="error"
+  >
+    <template v-if="!hideLabel" #label>
+      <span class="maaend-form-label">{{ label }}</span>
+    </template>
+
+    <a-select
+      v-if="groups"
+      mode="multiple"
+      size="large"
+      :value="multiValue"
+      :placeholder="placeholder"
       :disabled="disabled"
-      @change="emit('change', input($event).checked)"
-    />
-    {{ label }}
-  </label>
-  <div v-else>
-    <label :for="id">{{ label }}</label>
-    <select v-if="groups" :id="id" multiple :disabled="disabled" @change="select">
-      <optgroup v-for="group in groups" :key="group.value" :label="group.label">
-        <option
+      allow-clear
+      show-search
+      option-filter-prop="label"
+      style="width: 100%"
+      @change="handleMultiSelect"
+    >
+      <a-select-opt-group v-for="group in groups" :key="group.value" :label="group.label">
+        <a-select-option
           v-for="option in group.options"
           :key="option.value"
           :value="option.value"
-          :selected="Array.isArray(value) && value.includes(option.value)"
+          :label="option.label"
         >
           {{ option.label }}
-        </option>
-      </optgroup>
-    </select>
-    <select v-else-if="options" :id="id" :value="value ?? ''" :disabled="disabled" @change="select">
-      <option
-        v-if="typeof value === 'string' && !options.some(option => option.value === value)"
-        :value="value"
-        disabled
-      >
+        </a-select-option>
+      </a-select-opt-group>
+    </a-select>
+
+    <a-select
+      v-else-if="options"
+      size="large"
+      :value="selectValue"
+      :placeholder="placeholder"
+      :disabled="disabled"
+      style="width: 100%"
+      @change="handleSingleSelect"
+    >
+      <a-select-option v-if="hasUnknownOption" :value="String(value)" disabled>
         {{ value }}
-      </option>
-      <option v-else-if="value == null" value="" disabled>{{ placeholder }}</option>
-      <option v-for="option in options" :key="option.value" :value="option.value">
+      </a-select-option>
+      <a-select-option v-for="option in options" :key="option.value" :value="option.value">
         {{ option.label }}
-      </option>
-    </select>
-    <input
-      v-else
-      :key="String(value)"
-      :id="id"
-      :type="type ?? 'text'"
-      :value="value ?? ''"
+      </a-select-option>
+    </a-select>
+
+    <a-input-number
+      v-else-if="type === 'number'"
+      v-model:value="numberDraft"
+      size="large"
       :min="min"
       :max="max"
       :step="step"
       :placeholder="placeholder"
-      :required="type === 'number'"
       :disabled="disabled"
-      @change="change"
+      style="width: 100%"
+      @blur="commitNumber"
+      @press-enter="commitNumber"
     />
-  </div>
+
+    <a-input-password
+      v-else-if="type === 'password'"
+      v-model:value="passwordDraft"
+      size="large"
+      :placeholder="placeholder"
+      :disabled="disabled"
+      @blur="commitPassword"
+      @press-enter="commitPassword"
+    />
+
+    <a-input
+      v-else
+      v-model:value="textDraft"
+      size="large"
+      :placeholder="placeholder"
+      :disabled="disabled"
+      allow-clear
+      @blur="commitText"
+      @press-enter="commitText"
+    />
+  </a-form-item>
 </template>

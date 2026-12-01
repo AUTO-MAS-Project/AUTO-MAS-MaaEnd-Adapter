@@ -1,0 +1,59 @@
+import { resolve } from 'node:path'
+import { rmSync } from 'node:fs'
+import vue from '@vitejs/plugin-vue'
+import { build } from 'vite'
+
+const outDir = resolve(import.meta.dirname, '../src/auto_mas_maaend_adapter/ui')
+
+for (const legacy of ['script.html', 'user.html', 'plan.html', 'assets']) {
+  rmSync(resolve(outDir, legacy), { recursive: true, force: true })
+}
+
+const globals = {
+  vue: '__AUTO_MAS_HOST__.vue',
+  'ant-design-vue': '__AUTO_MAS_HOST__.antd',
+  '@ant-design/icons-vue': '__AUTO_MAS_HOST__.icons',
+  '@auto-mas/ui': '__AUTO_MAS_HOST__.ui',
+  vuedraggable: '__AUTO_MAS_HOST__.vuedraggable',
+  dayjs: '__AUTO_MAS_HOST__.dayjs',
+}
+const external = Object.keys(globals)
+
+const entries = [
+  { name: 'script', entry: resolve(import.meta.dirname, 'panel/scriptEntry.ts') },
+  { name: 'user', entry: resolve(import.meta.dirname, 'panel/userEntry.ts') },
+  { name: 'plan', entry: resolve(import.meta.dirname, 'panel/planEntry.ts') },
+]
+
+for (const { name, entry } of entries) {
+  await build({
+    configFile: false,
+    root: import.meta.dirname,
+    publicDir: false,
+    plugins: [vue()],
+    define: {
+      'process.env.NODE_ENV': JSON.stringify('production'),
+    },
+    build: {
+      outDir,
+      emptyOutDir: false,
+      assetsInlineLimit: 0,
+      cssCodeSplit: false,
+      lib: {
+        entry,
+        name: '__AUTO_MAS_PLUGIN_MODULE__',
+        formats: ['iife'],
+        fileName: () => `${name}.js`,
+      },
+      rolldownOptions: {
+        external,
+        output: {
+          exports: 'default',
+          globals,
+          assetFileNames: assetInfo =>
+            assetInfo.names?.some(file => file.endsWith('.css')) ? `${name}.css` : '[name][extname]',
+        },
+      },
+    },
+  })
+}
