@@ -33,6 +33,8 @@ logger = get_logger("MaaEnd 资源加载器")
 
 SUPPORTED_CONTROLLER_PROTOCOLS = frozenset({"Adb", "Win32"})
 LEGACY_CONTROLLER_PROTOCOLS = {"ADB": "Adb", "Win32-Front": "Win32"}
+CLOUD_WEB_CONTROLLER = "CloudWeb"
+CLOUD_WEB_LAUNCH_PRETASK = "LaunchCloudWeb"
 
 AUTO_ESSENCE_WEAPONS_PREFIX = "AutoEssenceWeapons"
 
@@ -622,6 +624,7 @@ class MaaEndResourceLoader:
             "projectVersion": self._interface.get("version", ""),
             "launchGameControllers": self.pretask_controllers("LaunchGamePC"),
             "gameSettingControllers": self.pretask_controllers("GameSetting"),
+            "cloudWebTasks": self.task_names_for_controller(CLOUD_WEB_CONTROLLER),
         }
 
     def pretask_controllers(self, pretask_name: str) -> list[str]:
@@ -659,6 +662,31 @@ class MaaEndResourceLoader:
         return any(
             isinstance(task, dict) and task.get("name") == task_name
             for task in self._tasks
+        )
+
+    def task_names_for_controller(
+        self, controller_name: str, *, resource_name: str | None = None
+    ) -> list[str]:
+        """读取安装资源的任务限制。未限制控制器或资源时允许使用。"""
+        self._load_task_resources()
+        if not any(
+            item["name"] == controller_name for item in self._interface["controller"]
+        ):
+            return []
+        return list(
+            dict.fromkeys(
+                task["name"]
+                for task in self._tasks
+                if isinstance(task.get("name"), str)
+                and (
+                    not task.get("controller") or controller_name in task["controller"]
+                )
+                and (
+                    resource_name is None
+                    or not task.get("resource")
+                    or resource_name in task["resource"]
+                )
+            )
         )
 
     def has_pretask(self, pretask_name: str) -> bool:

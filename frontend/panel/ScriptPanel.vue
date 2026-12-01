@@ -1,11 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import {
+  CloseOutlined,
+  CloudDownloadOutlined,
+  FolderOpenOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  StopOutlined,
+} from '@ant-design/icons-vue'
+import { SectionCard, StatusChip } from '@auto-mas/ui'
 import ConfigField from './ConfigField.vue'
-import { usePanel, type ConfigValue } from './bridge'
+import { usePanel, type ConfigValue, type HostPluginPanelContext } from './bridge'
 import { choices, type Option, type ResourceOptions } from './options'
 
-const panel = usePanel()
+const props = defineProps<{ panel: HostPluginPanelContext }>()
+const panel = usePanel(props.panel)
 const { config, configuredSecrets, disabled, working, error, status, t, value } = panel
+
 type Context = { path: string | null; executable: string | null; launcher: string | null }
 type Update = {
   taskId: string
@@ -28,7 +39,10 @@ let contextRevision = 0
 let updateRevision = 0
 
 const controller = computed(() => String(value('Game', 'ControllerType') ?? ''))
-const win32 = computed(() => resources.value?.controllerTypes[controller.value] === 'Win32')
+const cloudWeb = computed(() => controller.value === 'CloudWeb')
+const win32 = computed(
+  () => !cloudWeb.value && resources.value?.controllerTypes[controller.value] === 'Win32'
+)
 const native = computed(
   () => resources.value?.launchGameControllers.includes(controller.value) ?? false
 )
@@ -48,6 +62,22 @@ const canSetResolution = computed(() =>
     : resources.value?.gameSettingControllers.includes(controller.value)
 )
 
+const updateTone = computed<'neutral' | 'info' | 'success' | 'warning' | 'danger'>(() => {
+  switch (update.value?.status) {
+    case 'running':
+    case 'pending':
+      return 'info'
+    case 'success':
+      return 'success'
+    case 'error':
+      return 'danger'
+    case 'cancelled':
+      return 'warning'
+    default:
+      return 'neutral'
+  }
+})
+
 type Field = {
   group: string
   name: string
@@ -56,8 +86,10 @@ type Field = {
   max?: number
   options?: string[]
 }
-const runFields: Field[] = [
-  { group: 'Run', name: 'AccountSwitchMethod', options: ['MAAEND', 'MAS'] },
+const runFields = computed<Field[]>(() => [
+  ...(cloudWeb.value
+    ? []
+    : [{ group: 'Run', name: 'AccountSwitchMethod', options: ['MAAEND', 'MAS'] }]),
   { group: 'Run', name: 'TaskTransitionMethod', options: ['NoAction', 'ExitGame'] },
   { group: 'Run', name: 'ProxyTimesLimit', type: 'number', min: 0, max: 9999 },
   ...['HardTimeLimit', 'RunTimeLimit', 'RunTimesLimit'].map(name => ({
@@ -68,7 +100,7 @@ const runFields: Field[] = [
     max: 9999,
   })),
   { group: 'Run', name: 'IfSaveLogBundle', type: 'checkbox' },
-]
+])
 const gameFields = computed<Field[]>(() => {
   if (!win32.value) return []
   const fields: Field[] = [
@@ -127,8 +159,14 @@ async function reload() {
 
 async function refreshUpdate() {
   const revision = ++updateRevision
+  if (cloudWeb.value) {
+    window.clearTimeout(pollTimer)
+    update.value = null
+    confirmingStop.value = undefined
+    return
+  }
   const current = await panel.editor<Update | null>('GET', '/update')
-  if (disposed || revision !== updateRevision) return
+  if (disposed || revision !== updateRevision || cloudWeb.value) return
   update.value = current
   if (!updateRunning.value || current?.taskId !== confirmingStop.value)
     confirmingStop.value = undefined
@@ -141,14 +179,14 @@ async function refreshUpdate() {
 onMounted(
   () =>
     void panel.run(async () => {
-      await panel.initialize()
       await refreshUpdate()
       await reload()
     })
 )
-watch(config, (_next, previous) => {
-  if (Object.keys(previous).length) void reload().catch(panel.report)
+watch(config, () => {
+  void reload().catch(panel.report)
 })
+watch(cloudWeb, () => void refreshUpdate().catch(panel.report))
 watch(
   () =>
     win32.value && launchMode.value !== 'MaaEnd' && !context.value?.launcher
@@ -195,8 +233,10 @@ function save(group: string, field: string, next: ConfigValue) {
 
 function chooseController(next: ConfigValue) {
   return panel.run(async () => {
-    const changes = [{ group: 'Game', field: 'ControllerType', value: next }]
-    if (resources.value?.controllerTypes[String(next)] === 'Adb') {
+    const changes: { group: string; field: string; value: ConfigValue }[] = [
+      { group: 'Game', field: 'ControllerType', value: next },
+    ]
+    if (next !== 'CloudWeb' && resources.value?.controllerTypes[String(next)] === 'Adb') {
       changes.push(
         { group: 'Game', field: 'Path', value: null },
         { group: 'Game', field: 'Arguments', value: '' },
@@ -240,8 +280,9 @@ function getLogs() {
       result = await panel.request<LogBundle>('POST', '/maaend/log-bundle', { outputDirectory })
     }
     logDirectories.value = result.directories
-    if (!result.directories.length) status.value = t('noLogs')
-    if (result.incompleteCount) status.value = `${t('logsIncomplete')} ${result.incompleteCount}`
+    if (!result.directories.length) panel.announce(t('noLogs'), 'info')
+    if (result.incompleteCount)
+      panel.announce(`${t('logsIncomplete')} ${result.incompleteCount}`, 'info')
   })
 }
 
@@ -260,198 +301,354 @@ function stopUpdate(taskId: string) {
     await refreshUpdate()
   })
 }
+
+function retryLoad() {
+  return panel.run(async () => {
+    await reload()
+    await refreshUpdate()
+  })
+}
 </script>
 
 <template>
-  <p v-if="working || status" role="status">{{ working ? t('working') : status }}</p>
-  <div v-if="error" class="actions">
-    <p class="field-error" role="alert">{{ error }}</p>
-    <button
-      type="button"
-      :disabled="working"
-      @click="
-        panel.run(async () => {
-          await reload()
-          await refreshUpdate()
-        })
-      "
+  <a-form layout="vertical" class="maaend-panel">
+    <a-alert
+      v-if="error"
+      type="error"
+      show-icon
+      closable
+      :message="error"
+      @close="error = ''"
     >
-      {{ t('retry') }}
-    </button>
-  </div>
-  <fieldset class="stack" :disabled="disabled">
-    <section class="card stack">
-      <h2>{{ t('game') }}</h2>
-      <ConfigField
-        v-if="resources"
-        :label="t('ControllerType')"
-        :value="controller || null"
-        :options="resources.controllers"
-        :placeholder="t('select')"
-        @change="chooseController"
-      />
-      <p v-else class="hint">{{ t('chooseInstall') }}</p>
-      <template v-if="win32">
-        <div class="grid">
+      <template #action>
+        <a-button size="small" :disabled="working" @click="retryLoad">
+          {{ t('retry') }}
+        </a-button>
+      </template>
+    </a-alert>
+
+    <a-alert
+      v-if="status"
+      type="info"
+      show-icon
+      closable
+      :message="status"
+      @close="status = ''"
+    />
+
+    <SectionCard variant="plain" :title="t('game')">
+      <a-row v-if="resources" :gutter="24">
+        <a-col :xs="24" :md="12">
           <ConfigField
-            :label="t('LaunchMode')"
-            :value="launchMode"
-            :options="launchOptions"
-            @change="save('Game', 'LaunchMode', $event)"
+            :label="t('ControllerType')"
+            :value="controller || null"
+            :options="resources.controllers"
+            :placeholder="t('select')"
+            :disabled="disabled"
+            @change="chooseController"
           />
+        </a-col>
+      </a-row>
+      <a-alert v-else type="info" show-icon :message="t('chooseInstall')" />
+
+      <div v-if="cloudWeb" class="maaend-section-stack" style="margin-top: 12px">
+        <a-alert type="info" show-icon :message="t('cloudWebLaunchHint')" />
+        <a-row :gutter="24">
+          <a-col :xs="24" :md="12">
+            <ConfigField
+              :label="t('CloseOnFinish')"
+              type="checkbox"
+              :value="value('Game', 'CloseOnFinish')"
+              :disabled="disabled"
+              @change="save('Game', 'CloseOnFinish', $event)"
+            />
+          </a-col>
+        </a-row>
+      </div>
+
+      <div v-else-if="win32" class="maaend-section-stack">
+        <a-row :gutter="24">
+          <a-col :xs="24" :md="12">
+            <ConfigField
+              :label="t('LaunchMode')"
+              :value="launchMode"
+              :options="launchOptions"
+              :disabled="disabled"
+              @change="save('Game', 'LaunchMode', $event)"
+            />
+          </a-col>
+          <a-col v-for="field in gameFields" :key="field.name" :xs="24" :md="12">
+            <ConfigField
+              :label="t(field.name)"
+              :type="field.type"
+              :min="field.min"
+              :max="field.max"
+              :options="fieldOptions(field)"
+              :value="value(field.group, field.name)"
+              :disabled="disabled"
+              @change="save(field.group, field.name, $event)"
+            />
+          </a-col>
+        </a-row>
+
+        <a-alert
+          v-if="value('Game', 'RestoreResolution') === 'Original' && resources?.originalResolution"
+          type="info"
+          show-icon
+          :message="`${resources.originalResolution}${resources.originalDisplayType ? ' ' + t(resources.originalDisplayType) : ''}`"
+        />
+
+        <a-form-item v-if="context?.executable">
+          <template #label>
+            <span class="maaend-form-label">{{ t('LauncherPath') }}</span>
+          </template>
+          <a-input-group compact class="maaend-path-group">
+            <a-input
+              :value="context.launcher || detected"
+              size="large"
+              readonly
+              :disabled="disabled"
+            />
+            <a-button
+              size="large"
+              class="maaend-path-btn"
+              :disabled="disabled"
+              :loading="working"
+              @click="chooseLauncher()"
+            >
+              <template #icon><FolderOpenOutlined /></template>
+              {{ t('pickLauncher') }}
+            </a-button>
+            <a-button
+              v-if="context.launcher"
+              size="large"
+              class="maaend-path-btn"
+              :disabled="disabled"
+              @click="chooseLauncher(true)"
+            >
+              <template #icon><CloseOutlined /></template>
+              {{ t('clearLauncher') }}
+            </a-button>
+            <a-button
+              v-else-if="launchMode !== 'MaaEnd'"
+              size="large"
+              class="maaend-path-btn"
+              :disabled="disabled"
+              :loading="working"
+              @click="detectLauncher"
+            >
+              <template #icon><SearchOutlined /></template>
+              {{ t('detectLauncher') }}
+            </a-button>
+          </a-input-group>
+        </a-form-item>
+
+        <a-alert v-else type="info" show-icon :message="t('bindGame')">
+          <template #action>
+            <a-button size="small" :disabled="disabled" :loading="working" @click="panel.run(reload)">
+              <template #icon><ReloadOutlined /></template>
+              {{ t('refresh') }}
+            </a-button>
+          </template>
+        </a-alert>
+
+        <a-alert v-if="launcherError" type="error" show-icon :message="launcherError" />
+      </div>
+    </SectionCard>
+
+    <SectionCard variant="plain" :title="t('run')">
+      <a-row :gutter="24">
+        <a-col v-for="field in runFields" :key="field.name" :xs="24" :md="12">
           <ConfigField
-            v-for="field in gameFields"
-            :key="field.name"
             :label="t(field.name)"
             :type="field.type"
             :min="field.min"
             :max="field.max"
             :options="fieldOptions(field)"
             :value="value(field.group, field.name)"
+            :disabled="disabled"
             @change="save(field.group, field.name, $event)"
           />
+        </a-col>
+      </a-row>
+
+      <a-form-item v-if="value('Run', 'IfSaveLogBundle')" style="margin-top: 8px">
+        <template #label>
+          <span class="maaend-form-label">{{ t('LogBundlePath') }}</span>
+        </template>
+        <a-input-group compact class="maaend-path-group">
+          <a-input
+            :value="String(value('Run', 'LogBundlePath') || '')"
+            :placeholder="t('defaultLogPath')"
+            size="large"
+            readonly
+            :disabled="disabled"
+          />
+          <a-button
+            size="large"
+            class="maaend-path-btn"
+            :disabled="disabled"
+            @click="selectLogPath"
+          >
+            <template #icon><FolderOpenOutlined /></template>
+            {{ t('LogBundlePath') }}
+          </a-button>
+          <a-button
+            v-if="value('Run', 'LogBundlePath')"
+            size="large"
+            class="maaend-path-btn"
+            :disabled="disabled"
+            @click="save('Run', 'LogBundlePath', null)"
+          >
+            {{ t('reset') }}
+          </a-button>
+        </a-input-group>
+      </a-form-item>
+
+      <div class="maaend-section-stack" style="margin-top: 8px">
+        <div>
+          <a-button :disabled="disabled" :loading="working" @click="getLogs">
+            {{ t('getLogs') }}
+          </a-button>
         </div>
-        <p
-          v-if="value('Game', 'RestoreResolution') === 'Original' && resources?.originalResolution"
-          class="hint"
-        >
-          {{ resources.originalResolution }}
-          {{ resources.originalDisplayType ? t(resources.originalDisplayType) : '' }}
-        </p>
-        <div class="stack">
-          <p v-if="context?.launcher || detected" class="hint">
-            {{ t('LauncherPath') }} · {{ context?.launcher || detected }}
-          </p>
-          <p v-if="launcherError" class="field-error" role="alert">{{ launcherError }}</p>
-          <div v-if="context?.executable" class="actions">
-            <button type="button" @click="chooseLauncher()">{{ t('pickLauncher') }}</button>
-            <button v-if="context.launcher" type="button" @click="chooseLauncher(true)">
-              {{ t('clearLauncher') }}
-            </button>
-            <button v-else-if="launchMode !== 'MaaEnd'" type="button" @click="detectLauncher">
-              {{ t('detectLauncher') }}
-            </button>
-          </div>
-          <div v-else class="actions">
-            <p class="hint">{{ t('bindGame') }}</p>
-            <button type="button" @click="panel.run(reload)">{{ t('refresh') }}</button>
-          </div>
-        </div>
-      </template>
-    </section>
-    <section class="card stack">
-      <h2>{{ t('run') }}</h2>
-      <div class="grid">
-        <ConfigField
-          v-for="field in runFields"
-          :key="field.name"
-          :label="t(field.name)"
-          :type="field.type"
-          :min="field.min"
-          :max="field.max"
-          :options="fieldOptions(field)"
-          :value="value(field.group, field.name)"
-          @change="save(field.group, field.name, $event)"
-        />
-      </div>
-      <div v-if="value('Run', 'IfSaveLogBundle')" class="actions">
-        <span class="hint">{{ value('Run', 'LogBundlePath') || t('defaultLogPath') }}</span>
-        <button type="button" @click="selectLogPath">{{ t('LogBundlePath') }}</button>
-        <button
-          v-if="value('Run', 'LogBundlePath')"
-          type="button"
-          @click="save('Run', 'LogBundlePath', null)"
-        >
-          {{ t('reset') }}
-        </button>
-      </div>
-      <div>
-        <button type="button" @click="getLogs">{{ t('getLogs') }}</button>
-        <ul v-if="logDirectories.length">
+        <ul v-if="logDirectories.length" class="maaend-log-dirs">
           <li v-for="directory in logDirectories" :key="directory">{{ directory }}</li>
         </ul>
       </div>
-    </section>
-    <section class="card stack">
-      <h2>{{ t('programUpdate') }}</h2>
-      <ConfigField
-        :label="t('TakeoverEnabled')"
-        type="checkbox"
-        :value="value('Update', 'TakeoverEnabled')"
-        @change="save('Update', 'TakeoverEnabled', $event)"
-      />
-      <div v-if="value('Update', 'TakeoverEnabled')" class="grid">
-        <ConfigField
-          :label="t('PackageMode')"
-          :options="choices(['full', 'incremental'], t)"
-          :value="value('Update', 'PackageMode')"
-          @change="save('Update', 'PackageMode', $event)"
-        />
-        <ConfigField
-          :label="t('Channel')"
-          :options="choices(['stable', 'beta'], t)"
-          :value="value('Update', 'Channel')"
-          @change="save('Update', 'Channel', $event)"
-        />
-        <ConfigField
-          :label="t('MirrorChyanCDK')"
-          type="password"
-          :placeholder="
-            t(
-              configuredSecrets.includes('Update.MirrorChyanCDK') ? 'configuredSecret' : 'globalCdk'
-            )
-          "
-          @change="save('Update', 'MirrorChyanCDK', $event)"
-        />
-        <div v-if="configuredSecrets.includes('Update.MirrorChyanCDK')" class="actions">
-          <button type="button" @click="save('Update', 'MirrorChyanCDK', '')">
+    </SectionCard>
+
+    <SectionCard variant="plain" :title="t('programUpdate')">
+      <a-row :gutter="24">
+        <a-col :xs="24" :md="12">
+          <ConfigField
+            :label="t('TakeoverEnabled')"
+            type="checkbox"
+            :value="value('Update', 'TakeoverEnabled')"
+            :disabled="disabled"
+            @change="save('Update', 'TakeoverEnabled', $event)"
+          />
+        </a-col>
+      </a-row>
+
+      <a-row v-if="value('Update', 'TakeoverEnabled')" :gutter="24" style="margin-top: 12px">
+        <a-col :xs="24" :md="12">
+          <ConfigField
+            :label="t('PackageMode')"
+            :options="choices(['full', 'incremental'], t)"
+            :value="value('Update', 'PackageMode')"
+            :disabled="disabled"
+            @change="save('Update', 'PackageMode', $event)"
+          />
+        </a-col>
+        <a-col :xs="24" :md="12">
+          <ConfigField
+            :label="t('Channel')"
+            :options="choices(['stable', 'beta'], t)"
+            :value="value('Update', 'Channel')"
+            :disabled="disabled"
+            @change="save('Update', 'Channel', $event)"
+          />
+        </a-col>
+        <a-col :xs="24" :md="12">
+          <ConfigField
+            :label="t('MirrorChyanCDK')"
+            type="password"
+            :placeholder="
+              t(
+                configuredSecrets.includes('Update.MirrorChyanCDK') ? 'configuredSecret' : 'globalCdk'
+              )
+            "
+            :disabled="disabled"
+            @change="save('Update', 'MirrorChyanCDK', $event)"
+          />
+        </a-col>
+        <a-col
+          v-if="configuredSecrets.includes('Update.MirrorChyanCDK')"
+          :xs="24"
+          :md="12"
+          style="display: flex; align-items: center"
+        >
+          <a-button
+            size="large"
+            danger
+            :disabled="disabled"
+            @click="save('Update', 'MirrorChyanCDK', '')"
+          >
             {{ t('reset') }}
-          </button>
-        </div>
+          </a-button>
+        </a-col>
+      </a-row>
+    </SectionCard>
+
+    <SectionCard v-if="!cloudWeb && (win32 || update)" variant="plain" :title="t('gameUpdate')">
+      <a-row :gutter="24" align="middle">
+        <a-col :xs="24" :md="12">
+          <ConfigField
+            :label="t('IfAutoUpdate')"
+            type="checkbox"
+            :value="value('Game', 'IfAutoUpdate')"
+            :disabled="disabled || updateRunning"
+            @change="save('Game', 'IfAutoUpdate', $event)"
+          />
+        </a-col>
+        <a-col :xs="24" :md="12">
+          <ConfigField
+            :label="t('UpdateTimeLimit')"
+            type="number"
+            :min="1"
+            :max="9999"
+            :value="value('Game', 'UpdateTimeLimit')"
+            :disabled="disabled || updateRunning"
+            @change="save('Game', 'UpdateTimeLimit', $event)"
+          />
+        </a-col>
+      </a-row>
+
+      <div class="maaend-section-stack" style="margin-top: 8px">
+        <a-space wrap align="center">
+          <a-button
+            v-if="updateRunning"
+            danger
+            :disabled="working"
+            @click="confirmingStop = update?.taskId"
+          >
+            <template #icon><StopOutlined /></template>
+            {{ t('stopUpdate') }}
+          </a-button>
+          <a-button
+            v-else-if="win32"
+            type="primary"
+            :disabled="disabled"
+            :loading="working"
+            @click="startUpdate"
+          >
+            <template #icon><CloudDownloadOutlined /></template>
+            {{ t('checkUpdate') }}
+          </a-button>
+          <StatusChip v-if="update" :tone="updateTone" :label="t(update.status)" />
+        </a-space>
+
+        <a-alert v-if="confirmingStop" type="warning" show-icon :message="t('stopUpdateConfirm')">
+          <template #action>
+            <a-space>
+              <a-button
+                size="small"
+                danger
+                type="primary"
+                :disabled="working"
+                @click="stopUpdate(confirmingStop)"
+              >
+                {{ t('stopUpdate') }}
+              </a-button>
+              <a-button size="small" :disabled="working" @click="confirmingStop = undefined">
+                {{ t('cancel') }}
+              </a-button>
+            </a-space>
+          </template>
+        </a-alert>
+
+        <pre v-if="update?.log" class="maaend-log-pre" tabindex="0">{{ update.log }}</pre>
       </div>
-    </section>
-  </fieldset>
-  <section v-if="win32 || update" class="card stack">
-    <h2>{{ t('gameUpdate') }}</h2>
-    <fieldset class="grid" :disabled="disabled || updateRunning">
-      <ConfigField
-        :label="t('IfAutoUpdate')"
-        type="checkbox"
-        :value="value('Game', 'IfAutoUpdate')"
-        @change="save('Game', 'IfAutoUpdate', $event)"
-      />
-      <ConfigField
-        :label="t('UpdateTimeLimit')"
-        type="number"
-        :min="1"
-        :max="9999"
-        :value="value('Game', 'UpdateTimeLimit')"
-        @change="save('Game', 'UpdateTimeLimit', $event)"
-      />
-    </fieldset>
-    <div class="actions">
-      <button
-        v-if="updateRunning"
-        type="button"
-        :disabled="working"
-        @click="confirmingStop = update?.taskId"
-      >
-        {{ t('stopUpdate') }}
-      </button>
-      <button v-else-if="win32" type="button" :disabled="disabled" @click="startUpdate">
-        {{ t('checkUpdate') }}
-      </button>
-      <span v-if="update" role="status">{{ t(update.status) }}</span>
-    </div>
-    <div v-if="confirmingStop" class="actions">
-      <span>{{ t('stopUpdateConfirm') }}</span>
-      <button type="button" :disabled="working" @click="stopUpdate(confirmingStop)">
-        {{ t('stopUpdate') }}
-      </button>
-      <button type="button" :disabled="working" @click="confirmingStop = undefined">
-        {{ t('cancel') }}
-      </button>
-    </div>
-    <pre v-if="update?.log" tabindex="0">{{ update.log }}</pre>
-  </section>
+    </SectionCard>
+  </a-form>
 </template>

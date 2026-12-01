@@ -18,6 +18,7 @@ const props = defineProps<{
   mode?: 'protocol' | 'essence'
   t: (key: string) => string
   disabled?: boolean
+  hideLabel?: boolean
 }>()
 const emit = defineEmits<{ change: [field: string, value: ConfigValue] }>()
 const type = computed(() => {
@@ -70,6 +71,7 @@ const hasRewards = computed(() => rewardTasks.has(String(currentTask.value)))
     :value="type"
     :options="choices(taskTypes, t)"
     :disabled="disabled"
+    :hide-label="hideLabel"
     @change="emit('change', field, $event)"
   />
   <ConfigField
@@ -82,6 +84,7 @@ const hasRewards = computed(() => rewardTasks.has(String(currentTask.value)))
         : choices(['Random', 'Location', 'Target'], t)
     "
     :disabled="disabled"
+    :hide-label="hideLabel"
     @change="emit('change', field, $event)"
   />
   <template v-else-if="field === 'CurrentTask'">
@@ -91,6 +94,7 @@ const hasRewards = computed(() => rewardTasks.has(String(currentTask.value)))
       :value="weapons"
       :groups="weaponGroups"
       :disabled="disabled || !resources"
+      :hide-label="hideLabel"
       @change="emit('change', taskField, $event)"
     />
     <ConfigField
@@ -100,6 +104,7 @@ const hasRewards = computed(() => rewardTasks.has(String(currentTask.value)))
       :options="taskOptions"
       :placeholder="t('select')"
       :disabled="disabled || !taskOptions.length"
+      :hide-label="hideLabel"
       @change="emit('change', taskField, $event)"
     />
   </template>
@@ -109,6 +114,7 @@ const hasRewards = computed(() => rewardTasks.has(String(currentTask.value)))
     :value="value.RewardsSetOption ?? 'RewardsSetA'"
     :options="choices(rewardOptions, t)"
     :disabled="disabled"
+    :hide-label="hideLabel"
     @change="emit('change', field, $event)"
   />
 </template>

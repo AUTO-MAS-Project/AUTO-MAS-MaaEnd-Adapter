@@ -1,16 +1,16 @@
 """托管、账号和计划编辑器的宿主契约。"""
 
 from email import message_from_bytes
-from html.parser import HTMLParser
 from pathlib import Path
 from shutil import copy2, copytree
 from zipfile import ZipFile
 
 import pytest
 from app.api import plan_router, plugin_router
-from app.api._config_editors import config_detail_ui
+from app.api._config_editors import config_editor_context
 from app.config import ConfigCollection, config_manager
 from app.core import Config, Plugin
+from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.i18n import I18nManager
 from app.models.config import PluginRecord, PluginRegistryCollection
 from app.models.schema import DeclarativeBlockOut, HostBlockOut, PluginBlockOut
@@ -28,30 +28,6 @@ SOURCE = Path(__file__).resolve().parents[1]
 PACKAGE = SOURCE / "src" / MODULE
 PAGES = {"script", "user", "plan"}
 LOCALES = ("zh-CN", "en-US", "ja-JP")
-ASSETS = {
-    "script-src": ["_host/panel-sdk.js", "assets/main.js"],
-    "style-src": ["_host/panel-base.css", "assets/main.css"],
-}
-
-
-class PanelAssets(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.files = {"script-src": [], "style-src": []}
-
-    def handle_starttag(self, tag, attrs):
-        fields = dict(attrs)
-        assert tag != "style"
-        assert not any(name == "style" or name.startswith("on") for name in fields)
-        if tag == "script":
-            assert fields.get("type") != "module" and "crossorigin" not in fields
-            assert fields["src"].startswith("./")
-            if fields["src"] != "./_host/panel-sdk.js":
-                assert "defer" in fields
-            self.files["script-src"].append(fields["src"][2:])
-        if tag == "link" and fields.get("rel") == "stylesheet":
-            assert fields["href"].startswith("./")
-            self.files["style-src"].append(fields["href"][2:])
 
 
 def frontend_mount():
@@ -78,7 +54,7 @@ async def register_enabled_plugin(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_built_panels_served_under_host_csp(monkeypatch, tmp_path):
+async def test_built_panels_served_for_native_mount(monkeypatch, tmp_path):
     frontend = frontend_mount()
     await register_enabled_plugin(monkeypatch)
     app = FastAPI()
@@ -92,28 +68,22 @@ async def test_built_panels_served_under_host_csp(monkeypatch, tmp_path):
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         for page in sorted(PAGES):
-            response = await client.get(f"{root}/{page}.html")
-            assert response.status_code == 200
-            policy = dict(
-                directive.split(" ", 1)
-                for directive in response.headers["Content-Security-Policy"].split("; ")
-            )
-            assert policy["default-src"] == "'none'"
-            assert policy["sandbox"] == "allow-scripts allow-forms"
-            parser = PanelAssets()
-            parser.feed(response.text)
-            assert parser.files == ASSETS
-            for directive, mime in (
-                ("script-src", "text/javascript"),
-                ("style-src", "text/css"),
-            ):
-                assert "'unsafe-inline'" not in policy[directive].split()
-                for path in parser.files[directive]:
-                    url = f"http://test{root}/{path}"
-                    assert url in policy[directive].split()
-                    asset = await client.get(url)
-                    assert asset.status_code == 200
-                    assert asset.headers["Content-Type"].startswith(mime)
+            page_info = frontend.pages[page]["web"]
+            assert page_info.panelApi == 2
+            assert page_info.entry == f"{page}.js"
+            assert page_info.styles == [f"{page}.css"]
+
+            js_resp = await client.get(f"{root}/{page}.js")
+            assert js_resp.status_code == 200
+            assert js_resp.headers["Content-Type"].startswith("text/javascript")
+            assert js_resp.headers["X-Content-Type-Options"] == "nosniff"
+            assert "__AUTO_MAS_PLUGIN_MODULE__" in js_resp.text
+            assert "__AUTO_MAS_HOST__" in js_resp.text
+
+            css_resp = await client.get(f"{root}/{page}.css")
+            assert css_resp.status_code == 200
+            assert css_resp.headers["Content-Type"].startswith("text/css")
+            assert css_resp.headers["X-Content-Type-Options"] == "nosniff"
 
     for filename in ("zh_CN.json", "en.json", "ja.json"):
         (tmp_path / filename).write_text('{"core.test": "host"}', encoding="utf-8")
@@ -139,6 +109,9 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     await plans.activate()
     record = await register_enabled_plugin(monkeypatch)
     adapter = Adapter()
+    adapter.bind_background_tasks(
+        BackgroundTaskRegistry().register_group(NAME, max_running=1, max_retained=1)
+    )
     record._plugin_cls = Adapter
     record._plugin = adapter
     monkeypatch.setattr(config, "ScriptConfig", scripts)
@@ -162,13 +135,10 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     script_id, script = await config.add_script("MaaEnd")
     user_id, user = await config.add_user(str(script_id))
     plan_id, plan = await config.add_plan("MaaEndPlanConfig")
-    _, script_docs = await config.get_script(str(script_id))
-    _, user_docs = await config.get_user(str(script_id), str(user_id))
-    _, plan_docs = await config.get_plan(str(plan_id))
     script_mount = frontend.surface_mount(name=NAME, page="script")
     user_mount = frontend.surface_mount(name=NAME, page="user")
     plan_mount = frontend.surface_mount(name=NAME, page="plan")
-    assert config_detail_ui(script, script_docs).blocks == [
+    assert config_editor_context(script).blocks == [
         DeclarativeBlockOut(groups=["Info"]),
         HostBlockOut(name="native_session"),
         PluginBlockOut(
@@ -178,7 +148,7 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
         ),
         HostBlockOut(name="game_binding"),
     ]
-    user_ui = config_detail_ui(user, user_docs)
+    user_ui = config_editor_context(user)
     assert user_ui.blocks == [
         HostBlockOut(name="config_restore"),
         HostBlockOut(name="native_session"),
@@ -192,7 +162,7 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
         ("mas", "user"),
         ("native", "script"),
     ]
-    plan_ui = config_detail_ui(plan, plan_docs)
+    plan_ui = config_editor_context(plan)
     assert plan_ui.frontendSurfaces["plan"] == plan_mount
     assert plan_ui.blocks == [
         DeclarativeBlockOut(groups=["Info"]),
@@ -213,8 +183,17 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
         ),
     ]
     assert any(
-        hint["field"] == "Key" and hint["editable"] for hint in plan_ui.hints["ALL"]
+        hint["field"] == "Key" and hint["editable"]
+        for hint in plan._get_ui_hints()["ALL"]
     )
+    resource_before = user.Info.Resource
+    script.Game.ControllerType = "CloudWeb"
+    await script.commit()
+    assert not any(hint["field"] == "Resource" for hint in user._get_ui_hints()["Info"])
+    script.Game.ControllerType = "Win32-Front"
+    await script.commit()
+    assert any(hint["field"] == "Resource" for hint in user._get_ui_hints()["Info"])
+    assert user.Info.Resource == resource_before
 
     prefix = f"/api/plugin/{NAME}"
     async with AsyncClient(
@@ -298,11 +277,8 @@ def test_wheel_contains_ui_and_locales(monkeypatch, tmp_path):
         assert record is not None and record.info.plugin_name == NAME
         required = {
             f"{MODULE}/ui/manifest.json",
-            *(f"{MODULE}/ui/{page}.html" for page in PAGES),
-            *(
-                f"{MODULE}/ui/{asset}"
-                for asset in ("assets/main.js", "assets/main.css")
-            ),
+            *(f"{MODULE}/ui/{page}.js" for page in PAGES),
+            *(f"{MODULE}/ui/{page}.css" for page in PAGES),
             *(f"{MODULE}/i18n/{locale}.json" for locale in LOCALES),
         }
         assets = {

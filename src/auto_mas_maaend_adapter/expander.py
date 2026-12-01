@@ -55,6 +55,7 @@ from auto_mas_core.host.task_proxy_helpers import push_dispatch_log
 from auto_mas_core.host.utils import (
     BASE_NATIVE,
     BASE_SOURCE_LABELS,
+    IS_WINDOWS,
     LOG_TYPE_ERROR,
     TASK_MODE_ZH,
     get_logger,
@@ -67,14 +68,22 @@ from . import notifications as _format_maaend
 from .auto_proxy import AutoProxyTask
 from .config import MaaEndConfig, MaaEndUserConfig
 from .config_session import ScriptConfigTask, ScriptViewTask, maaend_config_base
-from .resource_loader import MaaEndResourceLoader, load_maaend_controller_protocol
+from .resource_loader import (
+    CLOUD_WEB_CONTROLLER,
+    CLOUD_WEB_LAUNCH_PRETASK,
+    MaaEndResourceLoader,
+    load_maaend_controller_protocol,
+)
 from .tools import endfield_launcher as _service_endfield_launcher
 from .tools import script_update
 from .tools.backup_archive import archive_native_backup
+from .tools.cloud_shell import CLOUD_SHELL_EXE
 from .tools.managed_recovery import MaaEndInstallAdapter
 from .tools.update import ensure_game_updated
 
 logger = get_logger("MaaEnd 调度器")
+# 上游启动任务只按窗口类查已有外壳，同一时刻只派发一路云网页托管。
+_CLOUD_WEB_RUN_LOCK = asyncio.Lock()
 
 _SUPPORTED_MODES = (
     TaskMode.AUTO_PROXY,
@@ -178,7 +187,15 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             and await self._skip_all_in_maintenance()
         ):
             return
+        if self.task_info.mode == TaskMode.AUTO_PROXY and self._cloud_web:
+            async with _CLOUD_WEB_RUN_LOCK:
+                await super().main_task()
+            return
         await super().main_task()
+
+    @property
+    def _cloud_web(self) -> bool:
+        return self.script_config.Game.ControllerType == CLOUD_WEB_CONTROLLER
 
     async def _skip_all_in_maintenance(self) -> bool:
         users = []
@@ -252,12 +269,33 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         except (OSError, KeyError, ValueError) as error:
             return f"MaaEnd 控制器配置读取失败: {error}"
 
+        if self._cloud_web and mode == TaskMode.AUTO_PROXY:
+            if not IS_WINDOWS:
+                return "云终末地网页外壳需要在 Windows 桌面会话中运行"
+            loader = MaaEndResourceLoader.get_loaded(root_path)
+            if (
+                self.controller_protocol != "Win32"
+                or controller_name
+                not in loader.pretask_controllers(CLOUD_WEB_LAUNCH_PRETASK)
+                or not (root_path / CLOUD_SHELL_EXE).is_file()
+            ):
+                return "当前 MaaEnd 安装缺少云终末地网页启动组件，请更新或重新安装 Windows 版 MaaEnd"
+            runnable_users = [
+                entry
+                for user in self.script_info.users.values()
+                if (entry := self.resolve_user(user)) is not None
+                and self.can_run_user(entry)
+            ]
+            if len(runnable_users) > 1:
+                return "云终末地网页端使用壳窗口当前登录的账号，请只选择一个账号运行"
+
         if self.controller_protocol == "Adb" and (
             game_target_id(script_config) == "-"
             or game_device_id(script_config) in ["", "-"]
         ):
             return "未完成模拟器配置, 请检查托管配置中的模拟器设置！"
-        if self.controller_protocol == "Win32" and (
+        local_client = self.controller_protocol == "Win32" and not self._cloud_web
+        if local_client and (
             not client_executable_path(script_config)
             or not client_executable_path(script_config).exists()
         ):
@@ -271,7 +309,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
                 return "所绑定的游戏目标不是本地游戏客户端，请在托管配置中更换游戏目标"
             return "未完成游戏配置, 请检查托管配置中的游戏设置！"
 
-        if self.controller_protocol == "Win32" and mode == TaskMode.AUTO_PROXY:
+        if local_client and mode == TaskMode.AUTO_PROXY:
             loader = MaaEndResourceLoader.get_loaded(root_path)
             launch_mode = loader.resolve_launch_mode(
                 script_config.Game.LaunchMode, controller_name
@@ -320,7 +358,11 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
 
     async def prepare(self) -> None:
         """选定游戏会话，快照归档原生配置，再接管终末地客户端更新。"""
-        await self.select_game_session()
+        if self._cloud_web:
+            # 此层借用宿主的设备会话。云网页的配置和账号都直接使用 MaaEnd 的壳。
+            self.game_session = None
+        else:
+            await self.select_game_session()
 
         # 与旧实现一致：开始时间在检查通过、进入准备阶段时取，不把等锁与检查算进去。
         self.begin_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -543,6 +585,8 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         script_config = self.script_config
         if not isinstance(script_config, MaaEndConfig):
             return None
+        if self._cloud_web:
+            return None
         if (
             self.controller_protocol == "Win32"
             and str(script_config.Game.LaunchMode or "").strip() == "Launcher"
@@ -739,7 +783,11 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
 
             if self.task_info.mode == TaskMode.AUTO_PROXY:
                 # 只关闭本轮打开过的模拟器，并保留最后一个完成账号的游戏设置。
-                if self.has_proxy_run and not self._keep_last_game:
+                if (
+                    not self._cloud_web
+                    and self.has_proxy_run
+                    and not self._keep_last_game
+                ):
                     await close_emulator(self, index=game_device_id(self.script_config))
                 await config_manager.flush()
                 await self._push_proxy_report()
