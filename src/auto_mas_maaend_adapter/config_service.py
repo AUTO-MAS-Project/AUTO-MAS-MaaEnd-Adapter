@@ -77,28 +77,6 @@ class MaaEndConfigService:
             raise TypeError("托管配置类型错误, 不是 MaaEnd 类型")
         return script
 
-    async def initialize(self, script: ConfigEntry) -> None:
-        """配置激活后迁移历史 Client 启动方式，在当前任务中提交。"""
-        if not isinstance(script, RuntimeMaaEndConfig):
-            return
-        if (
-            script.Game.LaunchMode != "Client"
-            or script.Info.Path is None
-            or script.Game.ControllerType == CLOUD_WEB_CONTROLLER
-        ):
-            return
-        root = script.Info.Path
-        if not (root / "interface.json").is_file():
-            return
-        options = await asyncio.to_thread(try_load_maaend_options, root)
-        if options is not None:
-            script.Game.LaunchMode = (
-                "MaaEnd"
-                if script.Game.ControllerType in options["launchGameControllers"]
-                else "MAS"
-            )
-            await script.commit()
-
     def schedule_preload(
         self, script: ConfigEntry, *, background_tasks: BackgroundTaskGroup
     ) -> None:
@@ -121,6 +99,8 @@ class MaaEndConfigService:
             while self._pending_preloads:
                 uid = next(iter(self._pending_preloads))
                 script = self._pending_preloads.pop(uid)
+                if script.deleted:
+                    continue
                 root = script.Info.Path
                 if root is None:
                     continue
@@ -165,19 +145,6 @@ class MaaEndConfigService:
                 preferred_value_name="video_full_screen_h1998742411",
             )
         return options
-
-    # 下面两个回调来自宿主脚本配置契约（保存前校验、从脚本目录导入配置）。
-    # 插件的 ScriptTypeDecl 还没有对应声明位，宿主目前只认内置专项的 handler，
-    # 因此它们暂时没有调用点；宿主补齐声明位后接上，不要当死代码删掉。
-    @staticmethod
-    def validate_update(data: dict[str, Any]) -> None:
-        launcher_path = (data.get("Game") or {}).get("LauncherPath")
-        if launcher_path and not _service_endfield_launcher.is_launcher_exe(
-            Path(launcher_path)
-        ):
-            raise ValueError(
-                "终末地启动器路径无效，请选择鹰角官方启动器 Launcher.exe 或 Games.exe"
-            )
 
     @staticmethod
     def import_config(

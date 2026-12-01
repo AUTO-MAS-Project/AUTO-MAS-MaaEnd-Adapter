@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from pathlib import Path as NativePath
 from typing import Annotated, Any, ClassVar, Literal
@@ -33,9 +34,11 @@ from auto_mas_core.host.config import (
     HostBlock,
     NodeState,
     PluginBlock,
+    UiVisibility,
     Virtual,
     collection,
     encrypted,
+    ui_visibility,
     virtual_field,
 )
 from auto_mas_core.host.config_types import (
@@ -50,6 +53,8 @@ from pydantic import (
     Field,
     SerializationInfo,
     SerializerFunctionWrapHandler,
+    ValidationInfo,
+    field_validator,
     model_serializer,
 )
 
@@ -63,10 +68,14 @@ MaaEndInstallPath = Annotated[
 
 class MaaEndConfig(ScriptEntry):
     related_config: ClassVar = {}
-    ui_native_session = "config"
+
+    @ui_visibility("action.edit_native")
+    def _edit_native_visibility(self) -> UiVisibility:
+        return self.native_config_visibility()
+
     ui_blocks = (
         DeclarativeBlock(("Info",)),
-        HostBlock("native_session"),
+        DeclarativeBlock(("action",)),
         PluginBlock("script", fallback_groups=("Game", "Run", "Update")),
         HostBlock("game_binding"),
     )
@@ -97,6 +106,24 @@ class MaaEndConfig(ScriptEntry):
             default_factory=lambda: None,
             description="鹰角官方启动器路径（Launcher.exe 或 Games.exe）",
         )
+
+        @field_validator("LauncherPath", mode="before")
+        @classmethod
+        def validate_launcher_path(
+            cls, path: str | NativePath | None, info: ValidationInfo
+        ) -> str | NativePath | None:
+            from ..tools.endfield_launcher import is_launcher_exe
+
+            if (
+                info.context
+                and info.context.get("config_update")
+                and path
+                and not is_launcher_exe(NativePath(path))
+            ):
+                raise ValueError(
+                    "终末地启动器路径无效，请选择鹰角官方启动器 Launcher.exe 或 Games.exe"
+                )
+            return path
 
         Path: FilePath = Field(
             default_factory=lambda: None, description="终末地游戏路径"
@@ -245,8 +272,28 @@ class MaaEndConfig(ScriptEntry):
 
     async def _activate_from_payload(self, payload, *, regenerate_uuids=False):
         """先迁移历史载荷，再交给配置框架激活节点与嵌套集合。"""
+        from ..resource_loader import CLOUD_WEB_CONTROLLER, try_load_maaend_options
+
+        upgraded = type(self).normalize_payload(payload)
+        game = upgraded.get("Game")
+        info = upgraded.get("Info")
+        if (
+            isinstance(game, dict)
+            and game.get("LaunchMode") == "Client"
+            and game.get("ControllerType") != CLOUD_WEB_CONTROLLER
+            and isinstance(info, dict)
+            and info.get("Path")
+        ):
+            root = NativePath(info["Path"])
+            options = await asyncio.to_thread(try_load_maaend_options, root)
+            if options is not None:
+                game["LaunchMode"] = (
+                    "MaaEnd"
+                    if game.get("ControllerType") in options["launchGameControllers"]
+                    else "MAS"
+                )
         await super()._activate_from_payload(
-            type(self).normalize_payload(payload), regenerate_uuids=regenerate_uuids
+            upgraded, regenerate_uuids=regenerate_uuids
         )
 
     @model_serializer(mode="wrap")

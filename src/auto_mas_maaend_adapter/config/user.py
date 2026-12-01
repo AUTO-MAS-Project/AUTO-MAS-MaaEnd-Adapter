@@ -33,6 +33,7 @@ from auto_mas_core.host.config import (
     HostBlock,
     PluginBlock,
     UiHintsMap,
+    UiVisibility,
     Virtual,
     collection,
     encrypted,
@@ -65,10 +66,14 @@ from .plan import MaaEndPlanConfig
 
 class MaaEndUserConfig(UserEntry):
     related_config: ClassVar = {}
-    ui_native_session = "config"
+
+    @ui_visibility("action.edit_native")
+    def _edit_native_visibility(self) -> UiVisibility:
+        return self.native_config_visibility()
+
     ui_blocks = (
         HostBlock("config_restore"),
-        HostBlock("native_session"),
+        DeclarativeBlock(("action",)),
         DeclarativeBlock(("Info",)),
         PluginBlock("user", fallback_groups=("Task",)),
         DeclarativeBlock(("Notify",)),

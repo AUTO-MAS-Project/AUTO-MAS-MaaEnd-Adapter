@@ -140,7 +140,7 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     plan_mount = frontend.surface_mount(name=NAME, page="plan")
     assert config_editor_context(script).blocks == [
         DeclarativeBlockOut(groups=["Info"]),
-        HostBlockOut(name="native_session"),
+        DeclarativeBlockOut(groups=["action"]),
         PluginBlockOut(
             pageId="script",
             fallbackGroups=["Game", "Run", "Update"],
@@ -151,13 +151,16 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     user_ui = config_editor_context(user)
     assert user_ui.blocks == [
         HostBlockOut(name="config_restore"),
-        HostBlockOut(name="native_session"),
+        DeclarativeBlockOut(groups=["action"]),
         DeclarativeBlockOut(groups=["Info"]),
         PluginBlockOut(pageId="user", fallbackGroups=["Task"], mount=user_mount),
         DeclarativeBlockOut(groups=["Notify"]),
         HostBlockOut(name="webhooks"),
     ]
-    assert user_ui.nativeSession == "config"
+    assert any(
+        hint["field"] == "edit_native" and hint["editable"]
+        for hint in user._get_ui_hints()["action"]
+    )
     assert [(pool.key, pool.kind) for pool in user_ui.backupTargets] == [
         ("mas", "user"),
         ("native", "script"),
