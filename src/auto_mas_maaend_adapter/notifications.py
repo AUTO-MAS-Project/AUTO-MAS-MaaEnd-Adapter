@@ -32,6 +32,10 @@ from auto_mas_core.host.utils import get_logger
 logger = get_logger("MaaEnd 通知工具")
 _ERROR_IMAGE_LIMIT = 3
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
+# MaaEnd 的图标识别诊断会把疑似漏物品的截图写进同一个 on_error 目录，文件名形如
+# <时间戳>_IconRecognitionDiagnosticScreencap.png。这类图只给开发者排查物品识别用，
+# 不是当轮的报错现场，推送时要跳过。
+_ICON_RECOGNITION_DIAGNOSTIC_MARKER = "IconRecognitionDiagnosticScreencap"
 
 
 def collect_recent_error_images(
@@ -41,8 +45,11 @@ def collect_recent_error_images(
     ended_at_ns: int,
     diagnostic_paths: Sequence[Path] = (),
 ) -> tuple[NotificationImage, ...]:
-    """读取本轮 MaaEnd 错误截图与 MAS 实际保存的诊断图，原样附到通知。"""
+    """读取本轮 MaaEnd 错误截图与 MAS 实际保存的诊断图，原样附到通知。
 
+    文件名带 IconRecognitionDiagnosticScreencap 的物品识别诊断图会被跳过：
+    既不占三张上限，也不会被当成当轮报错现场推给用户。
+    """
     # MaaEnd 的日志根目录是 debug/，save_on_error 截图保存在其 on_error/ 子目录。
     error_dir = Path(maaend_root_path) / "debug" / "on_error"
     entries = list(diagnostic_paths)
@@ -54,8 +61,12 @@ def collect_recent_error_images(
         logger.warning(f"读取 MaaEnd 错误截图目录失败: {exc}")
 
     candidates: list[tuple[int, Path]] = []
+    skipped_diagnostics = 0
     for image_path in entries:
         if image_path.suffix.lower() not in _IMAGE_SUFFIXES or image_path.is_symlink():
+            continue
+        if _ICON_RECOGNITION_DIAGNOSTIC_MARKER in image_path.name:
+            skipped_diagnostics += 1
             continue
         try:
             if image_path.is_file():
@@ -64,6 +75,9 @@ def collect_recent_error_images(
                     candidates.append((modified_at_ns, image_path))
         except OSError as exc:
             logger.warning(f"读取 MaaEnd 错误截图信息失败: {image_path.name} - {exc}")
+
+    if skipped_diagnostics:
+        logger.info(f"已跳过 {skipped_diagnostics} 张物品识别诊断图")
 
     images: list[NotificationImage] = []
     for _, image_path in sorted(candidates, key=lambda item: item[0], reverse=True):
