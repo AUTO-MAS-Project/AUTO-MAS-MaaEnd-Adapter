@@ -1,9 +1,27 @@
 {
   "manifestVersion": 1,
   "pages": {
-    "script": { "web": { "entry": "script.html", "panelApi": 1 } },
-    "user": { "web": { "entry": "user.html", "panelApi": 1 } },
-    "plan": { "web": { "entry": "plan.html", "panelApi": 1 } }
+    "script": {
+      "web": {
+        "entry": "script.js",
+        "panelApi": 2,
+        "styles": ["script.css"]
+      }
+    },
+    "user": {
+      "web": {
+        "entry": "user.js",
+        "panelApi": 2,
+        "styles": ["user.css"]
+      }
+    },
+    "plan": {
+      "web": {
+        "entry": "plan.js",
+        "panelApi": 2,
+        "styles": ["plan.css"]
+      }
+    }
   },
   "bindings": [{ "surface": "plan", "planType": "MaaEndPlanConfig", "page": "plan" }]
 }

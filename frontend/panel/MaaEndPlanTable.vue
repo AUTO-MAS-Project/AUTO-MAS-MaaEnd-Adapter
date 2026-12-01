@@ -1,19 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { selection, usePanel, type ConfigValue } from './bridge'
+import { SectionCard } from '@auto-mas/ui'
+import { usePanel, type ConfigValue, type HostPluginPanelContext } from './bridge'
 import { rewardTasks, weekdays, type ResourceOptions } from './options'
 import SanityField from './SanityField.vue'
 
-const panel = usePanel()
+const props = defineProps<{ panel: HostPluginPanelContext }>()
+const panel = usePanel(props.panel)
 const { config, disabled, error, t, working } = panel
+
 type PlanContext = { mode: 'ALL' | 'Weekly' | 'Rotate'; rotateDays: number }
 const context = shallowRef<PlanContext>()
 const resources = shallowRef<ResourceOptions>()
-const view = ref('config')
+const view = ref<'config' | 'simple'>('config')
 const contextPending = ref(false)
 let contextRevision = 0
 const fields = ['SanityTaskType', 'AutoEssenceMenu', 'CurrentTask', 'RewardsSetOption'] as const
 type Field = (typeof fields)[number]
+
 const slots = computed(() => {
   const mode = context.value?.mode
   const keys =
@@ -31,6 +35,13 @@ const fieldFor = (row: string, column: string) => (view.value === 'config' ? row
 const label = (key: string) => (key.startsWith('Day') ? `${t('day')} ${key.slice(3)}` : t(key))
 const canEdit = (slot: string) => (context.value?.mode === 'ALL' ? slot === 'ALL' : slot !== 'ALL')
 const keyFor = (slot: string) => (config.value[slot]?.Key as Record<string, ConfigValue>) ?? {}
+const optionsEmpty = computed(
+  () =>
+    !!resources.value &&
+    !resources.value.crisisDrills.length &&
+    !resources.value.essenceLocations.length &&
+    !resources.value.essenceTargetWeaponGroups.length
+)
 
 async function reloadContext() {
   const revision = ++contextRevision
@@ -48,15 +59,9 @@ async function refresh() {
   resources.value = await panel.options()
 }
 
-onMounted(
-  () =>
-    void panel.run(async () => {
-      await panel.initialize()
-      await refresh()
-    })
-)
-watch(config, (_next, previous) => {
-  if (Object.keys(previous).length) void reloadContext().catch(panel.report)
+onMounted(() => void panel.run(refresh))
+watch(config, () => {
+  void reloadContext().catch(panel.report)
 })
 
 function edit(slot: string, field: string, value: ConfigValue) {
@@ -93,54 +98,63 @@ function edit(slot: string, field: string, value: ConfigValue) {
 </script>
 
 <template>
-  <p v-if="working" role="status">{{ t('working') }}</p>
-  <div v-if="error" class="actions">
-    <p role="alert" class="field-error">{{ error }}</p>
-    <button type="button" :disabled="working" @click="panel.run(refresh)">{{ t('retry') }}</button>
-  </div>
-  <fieldset v-if="context" :disabled="disabled || contextPending" class="stack">
-    <label class="plan-view">
-      {{ t('planView') }}
-      <select :value="view" @change="view = selection($event).value">
-        <option value="config">{{ t('planConfig') }}</option>
-        <option value="simple">{{ t('planSimple') }}</option>
-      </select>
-    </label>
-    <p
-      v-if="
-        resources &&
-        !resources.crisisDrills.length &&
-        !resources.essenceLocations.length &&
-        !resources.essenceTargetWeaponGroups.length
-      "
-      class="hint"
+  <a-form layout="vertical" class="maaend-panel">
+    <a-alert
+      v-if="error"
+      type="error"
+      show-icon
+      closable
+      :message="error"
+      @close="error = ''"
     >
-      {{ t('planOptionsEmpty') }}
-    </p>
-    <div class="plan-scroll" role="region" :aria-label="t('planConfig')" tabindex="0">
-      <table class="plan-table">
-        <thead>
-          <tr>
-            <th scope="col">{{ t(view === 'config' ? 'field' : 'time') }}</th>
-            <th v-for="column in columns" :key="column" scope="col">{{ label(column) }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="row in rows" :key="row">
-            <th scope="row">{{ label(row) }}</th>
-            <td v-for="column in columns" :key="column">
-              <SanityField
-                :field="fieldFor(row, column)"
-                :value="keyFor(slotFor(row, column))"
-                :resources="resources"
-                :disabled="!canEdit(slotFor(row, column))"
-                :t="t"
-                @change="(field, value) => edit(slotFor(row, column), field, value)"
-              />
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  </fieldset>
+      <template #action>
+        <a-button size="small" :disabled="working" @click="panel.run(refresh)">
+          {{ t('retry') }}
+        </a-button>
+      </template>
+    </a-alert>
+
+    <SectionCard v-if="context" variant="plain" :title="t('planConfig')">
+      <template #actions>
+        <a-space align="center">
+          <span class="maaend-hint">{{ t('planView') }}</span>
+          <a-radio-group v-model:value="view" option-type="button" button-style="solid" size="small">
+            <a-radio-button value="config">{{ t('planConfig') }}</a-radio-button>
+            <a-radio-button value="simple">{{ t('planSimple') }}</a-radio-button>
+          </a-radio-group>
+        </a-space>
+      </template>
+
+      <div class="maaend-section-stack">
+        <a-alert v-if="optionsEmpty" type="info" show-icon :message="t('planOptionsEmpty')" />
+
+        <div class="maaend-plan-scroll" role="region" :aria-label="t('planConfig')" tabindex="0">
+          <table class="maaend-plan-table">
+            <thead>
+              <tr>
+                <th scope="col">{{ t(view === 'config' ? 'field' : 'time') }}</th>
+                <th v-for="column in columns" :key="column" scope="col">{{ label(column) }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in rows" :key="row">
+                <th scope="row">{{ label(row) }}</th>
+                <td v-for="column in columns" :key="column">
+                  <SanityField
+                    :field="fieldFor(row, column)"
+                    :value="keyFor(slotFor(row, column))"
+                    :resources="resources"
+                    :disabled="disabled || contextPending || !canEdit(slotFor(row, column))"
+                    :t="t"
+                    hide-label
+                    @change="(field, val) => edit(slotFor(row, column), field, val)"
+                  />
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </SectionCard>
+  </a-form>
 </template>
