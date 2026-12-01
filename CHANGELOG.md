@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 支持托管云终末地网页端，使用 MaaEnd 自带的网页壳和当前登录的账号。
+- 推送报错截图时跳过物品识别诊断图（IconRecognitionDiagnosticScreencap），避免占掉截图名额。
 
 ## [0.1.1] - 2026-11-30
 
