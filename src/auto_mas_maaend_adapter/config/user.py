@@ -29,9 +29,6 @@ from auto_mas_core import UiVisibility, UserEntry, ui_visibility
 from auto_mas_core.host.config import (
     ConfigCollection,
     ConfigGroup,
-    DeclarativeBlock,
-    HostBlock,
-    PluginBlock,
     UiHintsMap,
     Virtual,
     collection,
@@ -66,14 +63,6 @@ from .plan import MaaEndPlanConfig
 class MaaEndUserConfig(UserEntry):
     related_config: ClassVar = {}
     ui_native_session = "config"
-    ui_blocks = (
-        HostBlock("config_restore"),
-        HostBlock("native_session"),
-        DeclarativeBlock(("Info",)),
-        PluginBlock("user", fallback_groups=("Task",)),
-        DeclarativeBlock(("Notify",)),
-        HostBlock("webhooks"),
-    )
 
     class DataFields(AccountRunFields, AccountRunStatusFields):
         PeriodTaskRecords: JsonDictString = Field(

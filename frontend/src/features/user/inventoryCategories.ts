@@ -1,9 +1,9 @@
 export const INVENTORY_CATEGORIES = [
-  { key: 'experience', label: 'core.edit.maaEndImsExperience' },
-  { key: 'promotion', label: 'core.edit.maaEndImsPromotion' },
-  { key: 'skill', label: 'core.edit.maaEndImsSkill' },
-  { key: 'currency', label: 'core.edit.maaEndImsCurrency' },
-  { key: 'other', label: 'core.edit.maaEndImsOther' },
+  { key: 'experience' },
+  { key: 'promotion' },
+  { key: 'skill' },
+  { key: 'currency' },
+  { key: 'other' },
 ] as const
 
 type InventoryCategory = (typeof INVENTORY_CATEGORIES)[number]['key']
