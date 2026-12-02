@@ -27,7 +27,7 @@ def _authorize(request: Request, entry, page: str) -> None:
         or request.headers.get("x-plugin-ui-page") != page
     ):
         raise HTTPException(403, "面板与配置类型不匹配")
-    mount = Plugin.frontend_block_pages(entry).get(page)
+    mount = Plugin.resolve_frontend_surfaces(entry).get(page)
     if mount is None or mount.activationId != request.headers.get(
         "x-plugin-ui-activation"
     ):

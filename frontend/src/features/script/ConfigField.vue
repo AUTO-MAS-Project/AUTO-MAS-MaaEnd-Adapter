@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { SwitchTile } from '@auto-mas/ui'
-import type { ConfigValue } from './bridge'
-import type { Option, OptionGroup } from './options'
+import type { ConfigValue } from '../../shared/bridge'
+import type { Option, OptionGroup } from '../../shared/options'
 
 const props = defineProps<{
   label: string
@@ -16,7 +16,7 @@ const props = defineProps<{
   step?: number
   nullable?: boolean
   disabled?: boolean
-  hideLabel?: boolean
+  compact?: boolean
   error?: string
 }>()
 const emit = defineEmits<{ change: [value: ConfigValue] }>()
@@ -94,14 +94,33 @@ function handleMultiSelect(next: unknown) {
     :title="label"
     :checked="value === true"
     :disabled="disabled"
-    @change="(checked: boolean) => emit('change', checked)"
+    @update:checked="(checked: boolean) => emit('change', checked)"
+  />
+  <a-select
+    v-else-if="compact"
+    :aria-label="label"
+    :mode="groups ? 'multiple' : undefined"
+    :value="groups ? multiValue : selectValue"
+    :options="
+      groups ?? (hasUnknownOption
+        ? [{ label: String(value), value: String(value), disabled: true }, ...(options ?? [])]
+        : options)
+    "
+    :disabled="disabled"
+    :placeholder="placeholder"
+    :bordered="false"
+    :show-search="Boolean(groups)"
+    option-filter-prop="label"
+    size="small"
+    style="width: 100%"
+    @change="groups ? handleMultiSelect($event) : handleSingleSelect($event)"
   />
   <a-form-item
     v-else
     :validate-status="error ? 'error' : undefined"
     :help="error"
   >
-    <template v-if="!hideLabel" #label>
+    <template #label>
       <span class="maaend-form-label">{{ label }}</span>
     </template>
 

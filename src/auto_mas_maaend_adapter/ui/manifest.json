@@ -23,5 +23,9 @@
       }
     }
   },
-  "bindings": [{ "surface": "plan", "planType": "MaaEndPlanConfig", "page": "plan" }]
+  "bindings": [
+    { "surface": "script", "scriptType": "MaaEnd", "page": "script" },
+    { "surface": "user", "scriptType": "MaaEnd", "page": "user" },
+    { "surface": "plan", "planType": "MaaEndPlanConfig", "page": "plan" }
+  ]
 }
