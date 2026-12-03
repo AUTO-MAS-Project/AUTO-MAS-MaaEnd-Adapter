@@ -8,18 +8,31 @@ import MaaEndHDRField from './MaaEndHDRField.vue'
 import MaaEndLauncherSection from './MaaEndLauncherSection.vue'
 import MaaEndProgramUpdateSettings from './MaaEndProgramUpdateSettings.vue'
 import MaaEndRunConfigSection from './MaaEndRunConfigSection.vue'
-import { usePanel, type ConfigValue, type HostPluginPanelContext } from '../../shared/bridge'
+import { usePanel, type PluginPanelContext } from '@auto-mas/host'
+import {
+  assertSaved,
+  panelChanges,
+  readBool,
+  readNumber,
+  readText,
+  translate,
+  type ConfigValue,
+} from '../../shared/fields'
+import { useOperationStatus } from '../../shared/operations'
+import { detectLauncher, editorRequest, loadOptions } from '../../shared/api'
 import { booleanOptions } from '../../shared/booleanOptions'
-import { readBool, readNumber, readText } from '../../shared/fields'
 import type { FieldOf } from '../../shared/contracts'
 import type { ResourceOptions } from '../../shared/options'
 import type { LauncherSource, ScriptContext, UpdateState } from '../../shared/types'
 import { updateRunning, updateTone } from '../../shared/update'
 
-const props = defineProps<{ panel: HostPluginPanelContext }>()
+const props = defineProps<{ panel: PluginPanelContext }>()
 const panel = usePanel(props.panel)
-const { canStartNativeSession, config, disabled, error, startNativeSession, status, t, working } =
-  panel
+const { values: config } = panel
+const { disabled, error, status, report, working, runOperation } = useOperationStatus(panel)
+const t = (key: string, params?: Record<string, string | number>) => translate(panel, key, params)
+const canStartNativeSession = computed(() => typeof panel.startNativeSession === 'function')
+const startNativeSession = () => panel.startNativeSession?.()
 
 const context = shallowRef<ScriptContext>()
 const loading = shallowRef(true)
@@ -131,7 +144,7 @@ const resolutionHelp = computed(() =>
 /**
  * 模板直接读配置：集中在这里。
  *
- * `panel.value()` 返回递归 `ConfigValue`，模板里逐处 `String(...)` / `Number(...)`
+ * 配置值可包含递归 `ConfigValue`，模板里逐处 `String(...)` / `Number(...)`
  * 转换既啰嗦又容易漏掉默认值，统一经 `readText` / `readNumber` / `readBool` 收敛。
  */
 const installPath = computed(() => readText(panel, 'Info', 'Path'))
@@ -163,7 +176,7 @@ const runLimits = computed(() => ({
 
 watch(
   [
-    () => props.panel.configRevision.value,
+    () => panel.configRevision.value,
     () => config.value.Info?.Name,
     () => config.value.Update?.MirrorChyanCDK,
     () => config.value.Game?.Arguments,
@@ -188,7 +201,7 @@ async function reload() {
   const revision = ++contextRevision
   if (!resources.value || context.value?.path !== installPath.value) loading.value = true
   try {
-    const next = await panel.editor<ScriptContext>()
+    const next = await editorRequest<ScriptContext>(panel)
     if (revision !== contextRevision) return
     if (context.value?.path !== next.path || context.value?.executable !== next.executable) {
       resources.value = undefined
@@ -196,24 +209,26 @@ async function reload() {
     context.value = next
     if (next.path && !resources.value) {
       loading.value = true
-      const options = await panel.options()
+      const options = await loadOptions(panel)
       if (revision !== contextRevision) return
       resources.value = options
     }
-    if (resources.value && !controller.value && !props.panel.locked.value) {
+    if (resources.value && !controller.value && !panel.locked.value) {
       const fallback =
         resources.value.controllers.find(item => item.value === 'Win32-Front')?.value ??
         resources.value.controllers.find(
           item => resources.value?.controllerTypes[item.value] === 'Win32'
         )?.value
       if (fallback) {
-        void panel.run(async () => {
-          if (!controller.value) await panel.saveField('Game', 'ControllerType', fallback)
+        void runOperation(async () => {
+          if (!controller.value) {
+            assertSaved(await panel.saveConfig([{ group: 'Game', field: 'ControllerType', value: fallback }]))
+          }
         })
       }
     }
   } catch (cause) {
-    if (revision === contextRevision) panel.report(cause)
+    if (revision === contextRevision) report(cause)
   } finally {
     if (revision === contextRevision) loading.value = false
   }
@@ -240,7 +255,7 @@ async function refreshLauncher() {
   }
   detecting.value = true
   try {
-    const result = await panel.detectLauncher()
+    const result = await detectLauncher(panel)
     if (revision === launcherRevision && !disposed) detected.value = result.launcher_path
   } catch (cause) {
     if (revision === launcherRevision && !disposed) {
@@ -255,7 +270,7 @@ async function refreshUpdate() {
   const revision = ++updateRevision
   window.clearTimeout(pollTimer)
   try {
-    const current = cloudWeb.value ? null : await panel.editor<UpdateState | null>('GET', '/update')
+    const current = cloudWeb.value ? null : await editorRequest<UpdateState | null>(panel, 'GET', '/update')
     if (disposed || revision !== updateRevision) return
     update.value = current
     updateModal.running = updateRunning(current?.status)
@@ -282,7 +297,7 @@ onMounted(() => {
   void refreshUpdate()
 })
 watch(
-  [() => props.panel.configRevision.value, () => config.value.Info?.Path, controller],
+  [() => panel.configRevision.value, () => config.value.Info?.Path, controller],
   () => void reload()
 )
 watch(cloudWeb, refreshUpdate)
@@ -298,7 +313,9 @@ onScopeDispose(() => {
 })
 
 function commit<G extends keyof FieldOf>(group: G, field: FieldOf[G], next: ConfigValue) {
-  return panel.run(() => panel.saveField(group, field, next))
+  return runOperation(async () => {
+    assertSaved(await panel.saveConfig(panelChanges([{ group, field, value: next }])))
+  })
 }
 
 async function saveName() {
@@ -313,16 +330,19 @@ function saveCdk() {
 }
 
 function pickInstallPath() {
-  return panel.run(async () => {
-    const path = await panel.pickPath('folder', readText(panel, 'Info', 'Path') || undefined)
+  return runOperation(async () => {
+    const { path } = await panel.pickPath({
+      mode: 'folder',
+      defaultPath: readText(panel, 'Info', 'Path') || undefined,
+    })
     if (!path) return
-    await panel.saveField('Info', 'Path', path)
+    assertSaved(await panel.saveConfig([{ group: 'Info', field: 'Path', value: path }]))
     await reload()
   })
 }
 
 function chooseController(next: ConfigValue) {
-  return panel.run(async () => {
+  return runOperation(async () => {
     const changes: { group: string; field: string; value: ConfigValue }[] = [
       { group: 'Game', field: 'ControllerType', value: next },
     ]
@@ -333,7 +353,7 @@ function chooseController(next: ConfigValue) {
         { group: 'Game', field: 'WaitTime', value: 60 }
       )
     }
-    await panel.save(changes)
+    assertSaved(await panel.saveConfig(panelChanges(changes)))
   })
 }
 
@@ -342,12 +362,17 @@ function changeLaunchMode(next: string) {
 }
 
 function selectLauncherPath(clear = false) {
-  return panel.run(async () => {
+  return runOperation(async () => {
     launcherSaving.value = true
     try {
-      const path = clear ? null : await panel.pickPath('file', context.value?.launcher ?? undefined)
+      const picked = clear ? undefined : await panel.pickPath({
+        mode: 'file',
+        defaultPath: context.value?.launcher ?? undefined,
+        filters: [{ name: 'EXE', extensions: ['exe'] }],
+      })
+      const path = picked?.path ?? null
       if (!clear && !path) return
-      context.value = await panel.editor<ScriptContext>('PUT', '/launcher', { path })
+      context.value = await editorRequest<ScriptContext>(panel, 'PUT', '/launcher', { path })
       detected.value = ''
       launcherError.value = ''
     } finally {
@@ -361,7 +386,7 @@ function changeLauncherSource(next: LauncherSource) {
 }
 
 function changeRestoreDisplay(next: string) {
-  return panel.run(async () => {
+  return runOperation(async () => {
     const changes: { group: string; field: string; value: ConfigValue }[] = []
     if (next === 'Off' || next === 'Original') {
       changes.push({ group: 'Game', field: 'RestoreResolution', value: next })
@@ -372,7 +397,7 @@ function changeRestoreDisplay(next: string) {
         changes.push({ group: 'Game', field: 'RestoreResolution', value: '1920x1080' })
       }
     }
-    await panel.save(changes)
+    assertSaved(await panel.saveConfig(panelChanges(changes)))
   })
 }
 
@@ -394,27 +419,34 @@ async function blurUpdateTimeLimit() {
 }
 
 function changeAccountSwitch(next: string) {
-  return panel.run(async () => {
-    if (next === 'MAS' && !(await panel.confirm(t('masAccountWarning')))) return
-    await panel.saveField('Run', 'AccountSwitchMethod', next)
+  return runOperation(async () => {
+    if (next === 'MAS') {
+      const { confirmed } = await panel.confirm({ message: t('masAccountWarning') })
+      if (!confirmed) return
+    }
+    assertSaved(await panel.saveConfig([{ group: 'Run', field: 'AccountSwitchMethod', value: next }]))
   })
 }
 
 function changePackageMode(next: ConfigValue) {
-  return panel.run(async () => {
-    if (next === 'incremental' && !(await panel.confirm(t('incrementalWarning')))) return
-    await panel.saveField('Update', 'PackageMode', next)
+  return runOperation(async () => {
+    if (next === 'incremental') {
+      const { confirmed } = await panel.confirm({ message: t('incrementalWarning') })
+      if (!confirmed) return
+    }
+    const changes = panelChanges([{ group: 'Update', field: 'PackageMode', value: next }])
+    assertSaved(await panel.saveConfig(changes))
   })
 }
 
 function pickLogBundlePath() {
-  return panel.run(async () => {
-    const path = await panel.pickPath(
-      'folder',
-      readText(panel, 'Run', 'LogBundlePath') || undefined
-    )
+  return runOperation(async () => {
+    const { path } = await panel.pickPath({
+      mode: 'folder',
+      defaultPath: readText(panel, 'Run', 'LogBundlePath') || undefined,
+    })
     if (!path) return
-    await panel.saveField('Run', 'LogBundlePath', path)
+    assertSaved(await panel.saveConfig([{ group: 'Run', field: 'LogBundlePath', value: path }]))
   })
 }
 
@@ -434,7 +466,7 @@ async function startUpdate() {
   updateModal.starting = true
   updateModal.error = ''
   try {
-    const { taskId } = await panel.editor<{ taskId: string }>('POST', '/update')
+    const { taskId } = await editorRequest<{ taskId: string }>(panel, 'POST', '/update')
     if (disposed) return
     update.value = { taskId, status: 'pending', log: '' }
     updateModal.done = false
@@ -449,12 +481,12 @@ async function startUpdate() {
 
 function abortUpdate() {
   updateModal.confirmStop = false
-  return panel.run(async () => {
+  return runOperation(async () => {
     const taskId = update.value?.taskId
     if (!updateModal.running || !taskId) return
     updateModal.error = ''
     try {
-      await panel.editor('POST', `/update/${taskId}/stop`)
+      await editorRequest(panel, 'POST', `/update/${taskId}/stop`)
     } catch (cause) {
       updateModal.error = cause instanceof Error ? cause.message : String(cause)
       return
@@ -506,7 +538,7 @@ async function retryLoad() {
         <a-button
           type="primary"
           :disabled="disabled"
-          :loading="working || Boolean(props.panel.nativeSessionLoading?.value)"
+          :loading="working || Boolean(panel.nativeSessionLoading?.value)"
           @click="startNativeSession"
         >
           <template #icon><SettingOutlined /></template>
@@ -603,7 +635,7 @@ async function retryLoad() {
         </a-row>
       </a-form>
 
-      <GameBindingBlock v-if="!cloudWeb" :panel="props.panel" />
+      <GameBindingBlock v-if="!cloudWeb" :panel="panel" />
 
       <a-form layout="vertical" :colon="false" :disabled="disabled">
         <a-spin v-if="loading" />

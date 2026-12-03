@@ -9,7 +9,7 @@
  * 奖励组也在这里归位：只有 `rewardTasks` 里的具体任务支持 A/B 组，
  * 否则残留的 B 组会让后端拒收（或让界面显示一个不生效的选择）。
  */
-import type { ConfigValue } from './bridge'
+import type { ConfigValue } from './fields'
 import { rewardTasks } from './options'
 
 /** 每个任务类型在载荷里的默认具体任务。 */

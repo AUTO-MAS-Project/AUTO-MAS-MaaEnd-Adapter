@@ -2,7 +2,7 @@
  * 面板接口的返回形状：与 `panel_api.py` 的路由一一对应。
  */
 
-import type { ConfigValue } from './bridge'
+import type { ConfigValue } from './fields'
 
 /** `GET /editor/script/{id}`：安装目录与已绑定的客户端 / 启动器。 */
 export type ScriptContext = {

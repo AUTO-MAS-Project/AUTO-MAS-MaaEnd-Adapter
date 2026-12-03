@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import MaaEndPlanTable from '../features/plan/MaaEndPlanTable.vue'
-import type { HostPluginPanelContext } from '../shared/bridge'
+import type { PluginPanelContext } from '@auto-mas/host'
 
-defineProps<{ panel: HostPluginPanelContext }>()
+defineProps<{ panel: PluginPanelContext }>()
 </script>
 
 <template>

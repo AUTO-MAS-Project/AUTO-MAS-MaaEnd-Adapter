@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { SectionCard } from '@auto-mas/ui'
-import { usePanel, type ConfigValue, type HostPluginPanelContext } from '../../shared/bridge'
+import { usePanel, type PluginPanelContext } from '@auto-mas/host'
+import { assertSaved, panelChanges, translate, type ConfigValue } from '../../shared/fields'
+import { useOperationStatus } from '../../shared/operations'
+import { loadOptions } from '../../shared/api'
 import { slotColumns, slotEditable, slotLabel } from '../../shared/keys'
 import { buildPlanKey } from '../../shared/planKey'
 import type { ResourceOptions } from '../../shared/options'
 import type { PlanContext } from '../../shared/types'
 import SanityField from '../user/SanityField.vue'
 
-const props = defineProps<{ panel: HostPluginPanelContext }>()
+const props = defineProps<{ panel: PluginPanelContext }>()
 const panel = usePanel(props.panel)
-const { config, disabled, error, t, working } = panel
+const { values: config } = panel
+const { disabled, error, working, runOperation } = useOperationStatus(panel)
+const t = (key: string, params?: Record<string, string | number>) => translate(panel, key, params)
 
 const fields = ['SanityTaskType', 'AutoEssenceMenu', 'CurrentTask', 'RewardsSetOption'] as const
 const simpleWidths = [140, 140, 220, 160]
@@ -18,9 +23,10 @@ const modes = ['config', 'simple'] as const
 const view = ref<(typeof modes)[number]>('config')
 const context = shallowRef<PlanContext>()
 const resources = shallowRef<ResourceOptions>()
+const pendingKeys = new Map<string, Record<string, ConfigValue>>()
 
 watch(
-  () => [config.value.Info?.Mode, config.value.Info?.RotateDays, props.panel.configRevision.value] as const,
+  () => [config.value.Info?.Mode, config.value.Info?.RotateDays, panel.configRevision.value] as const,
   ([mode, rotateDays]) => {
     if (mode === 'ALL' || mode === 'Weekly' || mode === 'Rotate') {
       context.value = { mode, rotateDays: Number(rotateDays) }
@@ -32,7 +38,8 @@ watch(
 const label = (key: string) => slotLabel(key, t)
 
 function keyFor(slot: string) {
-  return (config.value[slot]?.Key as Record<string, ConfigValue> | undefined) ?? {}
+  const key: unknown = config.value[slot]?.Key
+  return key && typeof key === 'object' && !Array.isArray(key) ? key as Record<string, ConfigValue> : {}
 }
 
 const optionsEmpty = computed(
@@ -84,17 +91,25 @@ const tables = computed(() =>
 )
 
 function refresh() {
-  return panel.run(async () => {
-    resources.value = await panel.options()
+  return runOperation(async () => {
+    resources.value = await loadOptions(panel)
   })
 }
 
 onMounted(refresh)
 
 function edit(slot: string, field: string, value: ConfigValue) {
-  return panel.run(() =>
-    panel.saveField(slot, 'Key', buildPlanKey(keyFor(slot), { [field]: value }))
-  )
+  return runOperation(async () => {
+    // 同一时刻的字段事件都提交整份 Key；后到的事件须带上尚待宿主回读的修改。
+    const next = buildPlanKey(pendingKeys.get(slot) ?? keyFor(slot), { [field]: value })
+    pendingKeys.set(slot, next)
+    try {
+      const changes = panelChanges([{ group: slot, field: 'Key', value: next }])
+      assertSaved(await panel.saveConfig(changes))
+    } finally {
+      if (pendingKeys.get(slot) === next) pendingKeys.delete(slot)
+    }
+  })
 }
 </script>
 

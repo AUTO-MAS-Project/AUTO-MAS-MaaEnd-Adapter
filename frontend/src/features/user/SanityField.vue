@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import ConfigField from '../script/ConfigField.vue'
-import type { ConfigValue } from '../../shared/bridge'
+import type { ConfigValue } from '../../shared/fields'
 import {
   choices,
   protocolTasks,

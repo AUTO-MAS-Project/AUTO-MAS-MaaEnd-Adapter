@@ -4,12 +4,13 @@ import { CalendarOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import { SectionCard } from '@auto-mas/ui'
 import InventoryFields from './InventoryFields.vue'
 import SanityField from './SanityField.vue'
-import type { ConfigValue, Panel } from '../../shared/bridge'
+import type { PluginPanelContext } from '@auto-mas/host'
+import type { ConfigValue } from '../../shared/fields'
 import { choices, type ResourceOptions } from '../../shared/options'
 import type { UserContext } from '../../shared/types'
 
 const props = defineProps<{
-  panel: Panel
+  panel: PluginPanelContext
   context: UserContext
   resources?: ResourceOptions
   disabled: boolean
@@ -24,8 +25,8 @@ const emit = defineEmits<{
   reload: []
 }>()
 
-const task = computed(() => props.panel.config.value.Task ?? {})
-const info = computed(() => props.panel.config.value.Info ?? {})
+const task = computed(() => props.panel.values.value.Task ?? {})
+const info = computed(() => props.panel.values.value.Info ?? {})
 const strategy = computed(() => info.value.SanityStrategy ?? props.context.sanityStrategy)
 const sanityMode = computed(() => String(info.value.SanityMode ?? props.context.sanityMode))
 const essenceMode = computed(() => String(info.value.AutoEssenceMode ?? props.context.essenceMode))
@@ -41,10 +42,11 @@ const strategyOptions = computed(() => [
 ])
 
 function modeOptions(field: ModeField) {
-  const hint = props.panel.host.groups.value
+  const hint = props.panel.groups.value
     .find(group => group.name === 'Info')
-    ?.hints.find(item => item.field === field)
-  return hint?.options?.map(({ value, label }) => ({
+    ?.hints.find(item => 'field' in item && item.field === field)
+  const options = hint && 'options' in hint && Array.isArray(hint.options) ? hint.options : undefined
+  return options?.map(({ value, label }: { value: string; label?: string }) => ({
     value,
     label: label ?? props.t(value),
   })) ?? choices(field === 'SanityMode' ? ['Fixed'] : ['Fixed', 'Native'], props.t)
@@ -54,8 +56,8 @@ function openPlan(planId: string) {
   window.location.hash = `#/plans?planId=${encodeURIComponent(planId)}`
 }
 
-const nativeLoading = computed(() => props.panel.host.nativeSessionLoading?.value)
-const nativeDisabled = computed(() => props.disabled || props.panel.host.nativeSessionActive?.value)
+const nativeLoading = computed(() => props.panel.nativeSessionLoading?.value)
+const nativeDisabled = computed(() => props.disabled || props.panel.nativeSessionActive?.value)
 </script>
 
 <template>
@@ -144,7 +146,7 @@ const nativeDisabled = computed(() => props.disabled || props.panel.host.nativeS
           <a-button
             :disabled="nativeDisabled"
             :loading="nativeLoading"
-            @click="panel.startNativeSession()"
+            @click="panel.startNativeSession?.()"
           >
             <template #icon><SettingOutlined /></template>{{ t('configureNative') }}
           </a-button>
@@ -193,7 +195,7 @@ const nativeDisabled = computed(() => props.disabled || props.panel.host.nativeS
           v-if="essenceMode === 'Native'"
           :disabled="nativeDisabled"
           :loading="nativeLoading"
-          @click="panel.startNativeSession()"
+          @click="panel.startNativeSession?.()"
         >
           <template #icon><SettingOutlined /></template>{{ t('configureNative') }}
         </a-button>

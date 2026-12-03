@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { SwitchTile } from '@auto-mas/ui'
-import type { ConfigValue } from '../../shared/bridge'
+import type { ConfigValue } from '../../shared/fields'
 import type { Option, OptionGroup } from '../../shared/options'
 
 const props = defineProps<{
