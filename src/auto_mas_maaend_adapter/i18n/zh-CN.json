@@ -323,6 +323,7 @@
   "plugins.maaend_adapter.config.Info.SanityStrategy.label": "协议空间策略",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.Inventory": "库存保持",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.MAS": "指定任务",
+  "plugins.maaend_adapter.config.Info.Tag.label": "账号标签",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.Native": "MaaEnd 原生配置",
   "plugins.maaend_adapter.config.Info.SanityMode.label": "协议空间任务配置",
   "plugins.maaend_adapter.config.Info.SanityMode.options.Fixed": "固定配置",

@@ -323,6 +323,7 @@
   "plugins.maaend_adapter.config.Info.SanityStrategy.label": "Protocol Space strategy",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.Inventory": "Maintain inventory",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.MAS": "Select tasks",
+  "plugins.maaend_adapter.config.Info.Tag.label": "Account tags",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.Native": "MaaEnd native settings",
   "plugins.maaend_adapter.config.Info.SanityMode.label": "Protocol Space task settings",
   "plugins.maaend_adapter.config.Info.SanityMode.options.Fixed": "Fixed settings",

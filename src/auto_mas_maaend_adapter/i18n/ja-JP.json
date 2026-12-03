@@ -323,6 +323,7 @@
   "plugins.maaend_adapter.config.Info.SanityStrategy.label": "協約空間の方針",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.Inventory": "在庫維持",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.MAS": "タスク指定",
+  "plugins.maaend_adapter.config.Info.Tag.label": "アカウントタグ",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.Native": "MaaEnd のネイティブ設定",
   "plugins.maaend_adapter.config.Info.SanityMode.label": "協約空間タスクの設定",
   "plugins.maaend_adapter.config.Info.SanityMode.options.Fixed": "固定設定",
