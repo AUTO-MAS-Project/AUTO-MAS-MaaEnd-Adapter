@@ -240,6 +240,8 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
       <ConfigSourceBlock
         :panel="panel"
         :quick-config-readonly="!supported && !info.IfQuickConfig"
+        :base-binding="{ group: 'Info', field: 'Base' }"
+        :quick-config-binding="{ group: 'Info', field: 'IfQuickConfig' }"
       />
       <a-button
         v-if="context?.path && info.Base !== 'native'"
