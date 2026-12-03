@@ -317,6 +317,8 @@
   "plugins.maaend_adapter.panel.goPlan": "View plan",
   "plugins.maaend_adapter.panel.protocolSpaceEssenceDay": "This plan slot runs essence farming, so Protocol Space is skipped.",
   "plugins.maaend_adapter.panel.filterWeapons": "Filter weapons",
+  "plugins.maaend_adapter.config.Update.Channel.options.stable": "Stable",
+  "plugins.maaend_adapter.config.Update.Channel.options.beta": "Beta",
   "plugins.maaend_adapter.config.Info.Resource.label": "Login server",
   "plugins.maaend_adapter.config.Info.SanityStrategy.label": "Protocol Space strategy",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.Inventory": "Maintain inventory",

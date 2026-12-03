@@ -317,6 +317,8 @@
   "plugins.maaend_adapter.panel.goPlan": "查看计划表",
   "plugins.maaend_adapter.panel.protocolSpaceEssenceDay": "当天计划安排的是基质刷取，协议空间本次不执行。",
   "plugins.maaend_adapter.panel.filterWeapons": "筛选武器",
+  "plugins.maaend_adapter.config.Update.Channel.options.stable": "稳定版",
+  "plugins.maaend_adapter.config.Update.Channel.options.beta": "测试版",
   "plugins.maaend_adapter.config.Info.Resource.label": "登录服务器",
   "plugins.maaend_adapter.config.Info.SanityStrategy.label": "协议空间策略",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.Inventory": "库存保持",

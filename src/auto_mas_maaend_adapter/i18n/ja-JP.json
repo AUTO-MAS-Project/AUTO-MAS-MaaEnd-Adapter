@@ -317,6 +317,8 @@
   "plugins.maaend_adapter.panel.goPlan": "プランを表示",
   "plugins.maaend_adapter.panel.protocolSpaceEssenceDay": "この日のプランは基質周回のため、協約空間は実行しません。",
   "plugins.maaend_adapter.panel.filterWeapons": "武器を絞り込み",
+  "plugins.maaend_adapter.config.Update.Channel.options.stable": "安定版",
+  "plugins.maaend_adapter.config.Update.Channel.options.beta": "ベータ版",
   "plugins.maaend_adapter.config.Info.Resource.label": "ログインサーバー",
   "plugins.maaend_adapter.config.Info.SanityStrategy.label": "協約空間の方針",
   "plugins.maaend_adapter.config.Info.SanityStrategy.options.Inventory": "在庫維持",
