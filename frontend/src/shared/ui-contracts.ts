@@ -1,7 +1,7 @@
 /**
  * 面板写回字段名（写路径）。
  *
- * `panel.saveField(group, field, value)` 的 `field` 是后端字段名（`Game` / `Run` /
+ * `panel.saveConfig([{ group, field, value }])` 的 `field` 是后端字段名（`Game` / `Run` /
  * `Update` 分组上的 `ComponentHint.field`）。写成联合类型后拼错会在编译期报错；
  * `FieldOf` 再补一层分组与字段的配对，把 `Run` 的字段写进 `Game` 也会报错。
  *

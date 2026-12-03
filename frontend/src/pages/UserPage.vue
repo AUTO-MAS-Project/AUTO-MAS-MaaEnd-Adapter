@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import UserPanel from '../features/user/UserPanel.vue'
-import type { HostPluginPanelContext } from '../shared/bridge'
+import type { PluginPanelContext } from '@auto-mas/host'
 
-defineProps<{ panel: HostPluginPanelContext }>()
+defineProps<{ panel: PluginPanelContext }>()
 </script>
 
 <template>

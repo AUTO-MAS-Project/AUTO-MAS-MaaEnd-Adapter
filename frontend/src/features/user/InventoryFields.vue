@@ -2,7 +2,8 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { SearchOutlined } from '@ant-design/icons-vue'
 import { NoData } from '@auto-mas/ui'
-import type { ConfigValue, Panel } from '../../shared/bridge'
+import type { PluginPanelContext } from '@auto-mas/host'
+import { translate, type ConfigValue } from '../../shared/fields'
 import { choices, type Option, type ResourceOptions } from '../../shared/options'
 import { INVENTORY_CATEGORIES, inventoryCategoryFor } from './inventoryCategories'
 import {
@@ -13,15 +14,16 @@ import {
 } from './inventoryPlan'
 
 const props = defineProps<{
-  panel: Panel
+  panel: PluginPanelContext
   inventory: NonNullable<ResourceOptions['inventory']>
   defaults: Record<string, string>
   disabled: boolean
 }>()
 const emit = defineEmits<{ change: [field: string, value: ConfigValue] }>()
-const { t, value } = props.panel
+const t = (key: string, params?: Record<string, string | number>) => translate(props.panel, key, params)
+const task = computed(() => props.panel.values.value.Task)
 const overrides = computed(() =>
-  readInventoryTargets(value('Task', 'SupplyPlanLimits') as string | null | undefined)
+  readInventoryTargets(task.value?.SupplyPlanLimits)
 )
 const targets = computed(() =>
   overrides.value === null ? null : { ...props.defaults, ...overrides.value }
@@ -81,7 +83,10 @@ function setTarget(key: string) {
 }
 
 async function repair() {
-  if (overrides.value === null && !(await props.panel.confirm(t('repairTargetsConfirm'), true))) return
+  if (overrides.value === null) {
+    const { confirmed } = await props.panel.confirm({ message: t('repairTargetsConfirm'), danger: true })
+    if (!confirmed) return
+  }
   const known = Object.fromEntries(
     Object.entries(overrides.value ?? {}).filter(([name]) => !unknown.value.includes(name))
   )
@@ -172,7 +177,7 @@ async function repair() {
         <a-form-item :label="t('ProtocolSpaceObtainModeClaim')">
           <a-select
             :options="inventory.claimModes"
-            :value="value('Task', 'ProtocolSpaceObtainModeClaim')"
+            :value="task?.ProtocolSpaceObtainModeClaim"
             :disabled="disabled"
             @change="(next: string) => emit('change', 'ProtocolSpaceObtainModeClaim', next)"
           />
@@ -182,7 +187,7 @@ async function repair() {
         <a-form-item :label="t('IfAutoUseSpMedication')">
           <a-select
             :options="choices(['useMedication', 'skipMedication'], t)"
-            :value="value('Task', 'IfAutoUseSpMedication') ? 'useMedication' : 'skipMedication'"
+            :value="task?.IfAutoUseSpMedication ? 'useMedication' : 'skipMedication'"
             :disabled="disabled"
             @change="(next: string) => emit('change', 'IfAutoUseSpMedication', next === 'useMedication')"
           />

@@ -10,7 +10,7 @@ export function isInventoryTargetValid(value: string): boolean {
  * 返回 `null` 表示载荷不可用（非法 JSON、非对象、某项数量不合规）；
  * 调用方据此提示用户修复，而不是当成空表——空表会在下次保存时清掉全部目标。
  */
-export function readInventoryTargets(raw: string | null | undefined): Record<string, string> | null {
+export function readInventoryTargets(raw: unknown): Record<string, string> | null {
   if (typeof raw !== 'string' || raw === '') return null
   let parsed: unknown
   try {

@@ -5,13 +5,18 @@ import { ImportOutlined } from '@ant-design/icons-vue'
 import { FieldLabelWithHint, SectionCard, SwitchTile } from '@auto-mas/ui'
 import ConfigField from '../script/ConfigField.vue'
 import MaaEndSanitySection from './MaaEndSanitySection.vue'
-import { usePanel, type ConfigValue, type HostPluginPanelContext } from '../../shared/bridge'
+import { usePanel, type PluginPanelContext } from '@auto-mas/host'
+import { assertSaved, panelChanges, translate, type ConfigValue } from '../../shared/fields'
+import { useOperationStatus } from '../../shared/operations'
+import { editorRequest, loadOptions } from '../../shared/api'
 import { choices, rewardTasks, taskGroups, type ResourceOptions, type RouteGroup } from '../../shared/options'
 import type { UserContext } from '../../shared/types'
 
-const props = defineProps<{ panel: HostPluginPanelContext }>()
+const props = defineProps<{ panel: PluginPanelContext }>()
 const panel = usePanel(props.panel)
-const { config, disabled, error, status, t, working } = panel
+const { values: config } = panel
+const { disabled, error, status, report, working, runOperation } = useOperationStatus(panel)
+const t = (key: string, params?: Record<string, string | number>) => translate(panel, key, params)
 
 const context = shallowRef<UserContext>()
 const resources = shallowRef<ResourceOptions>()
@@ -90,19 +95,19 @@ async function reload(force = false) {
   const revision = ++contextRevision
   if (!resources.value) loading.value = true
   try {
-    const next = await panel.editor<UserContext>()
+    const next = await editorRequest<UserContext>(panel)
     if (revision !== contextRevision) return
     context.value = next
     if (optionsPath !== next.path) resources.value = undefined
     if (next.path && (force || !resources.value)) {
       loading.value = true
-      const options = await panel.options()
+      const options = await loadOptions(panel)
       if (revision !== contextRevision) return
       resources.value = options
       optionsPath = next.path
     }
   } catch (cause) {
-    if (revision === contextRevision) panel.report(cause)
+    if (revision === contextRevision) report(cause)
   } finally {
     if (revision === contextRevision) loading.value = false
   }
@@ -110,7 +115,7 @@ async function reload(force = false) {
 
 watch(
   [
-    () => props.panel.configRevision.value,
+    () => panel.configRevision.value,
     () => info.value.Base,
     () => info.value.IfQuickConfig,
     () => info.value.SanityMode,
@@ -129,12 +134,14 @@ async function retry() {
 }
 
 function importConfig() {
-  return panel.run(async () => {
-    if (!(await panel.confirm(t('importConfirm'), true))) return
+  return runOperation(async () => {
+    const { confirmed } = await panel.confirm({ message: t('importConfirm'), danger: true })
+    if (!confirmed) return
     importLoading.value = true
     try {
-      await panel.editor('POST', '/import')
-      panel.announce(t('importDone'))
+      await editorRequest(panel, 'POST', '/import')
+      status.value = t('importDone')
+      panel.notify('success', status.value)
     } finally {
       importLoading.value = false
     }
@@ -142,18 +149,23 @@ function importConfig() {
 }
 
 function save(field: string, next: ConfigValue) {
-  return panel.run(() => panel.saveField('Task', field, next))
+  return runOperation(async () => {
+    assertSaved(await panel.saveConfig(panelChanges([{ group: 'Task', field, value: next }])))
+  })
 }
 
 function saveInfo(field: 'SanityStrategy' | 'SanityMode' | 'AutoEssenceMode', next: string) {
-  return panel.run(() => panel.saveField('Info', field, next))
+  return runOperation(async () => {
+    assertSaved(await panel.saveConfig(panelChanges([{ group: 'Info', field, value: next }])))
+  })
 }
 
 /** 组总开关：把组内全部任务一次性写成同一状态。 */
 function saveGroup(names: string[], enabled: boolean) {
-  return panel.run(() =>
-    panel.save(names.map(name => ({ group: 'Task', field: `If${name}`, value: enabled })))
-  )
+  return runOperation(async () => {
+    const changes = names.map(name => ({ group: 'Task', field: `If${name}`, value: enabled }))
+    assertSaved(await panel.saveConfig(changes))
+  })
 }
 
 function enabledCount(names: string[]) {
@@ -187,7 +199,9 @@ function saveProtocol(field: string, next: ConfigValue) {
       changes.push({ group: 'Task', field: 'RewardsSetOption', value: 'RewardsSetA' })
     }
   }
-  return panel.run(() => panel.save(changes))
+  return runOperation(async () => {
+    assertSaved(await panel.saveConfig(panelChanges(changes)))
+  })
 }
 
 function routeValues(group: RouteGroup) {
@@ -220,16 +234,16 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
 
 <template>
   <div class="maaend-page">
-    <BasicInfoBlock :panel="props.panel" :extra-fields="extraFields" />
+    <BasicInfoBlock :panel="panel" :extra-fields="extraFields" />
 
     <a-form layout="vertical" :colon="false" class="maaend-config-source">
       <ConfigSourceBlock
-        :panel="props.panel"
+        :panel="panel"
         :quick-config-readonly="!supported && !info.IfQuickConfig"
       />
       <a-button
         v-if="context?.path && info.Base !== 'native'"
-        :disabled="disabled || props.panel.nativeSessionActive?.value"
+        :disabled="disabled || panel.nativeSessionActive?.value"
         :loading="importLoading"
         @click="importConfig"
       >
@@ -447,10 +461,10 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
 
     <a-collapse :bordered="false">
       <a-collapse-panel key="script" :header="t('extraScripts')">
-        <ScriptHooksBlock :panel="props.panel" />
+        <ScriptHooksBlock :panel="panel" />
       </a-collapse-panel>
       <a-collapse-panel key="notify" :header="t('notificationSettings')">
-        <NotifyBlock :panel="props.panel" />
+        <NotifyBlock :panel="panel" />
       </a-collapse-panel>
     </a-collapse>
   </div>

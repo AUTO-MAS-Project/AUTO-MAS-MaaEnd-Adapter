@@ -6,7 +6,7 @@
  * - **宿主组件 props**：`env.d.ts` 把 `@auto-mas/ui` 的导出声明成 `AnyComponent`
  *   （运行时注入，插件不打包），TS 看不到形状。包装组件据此约束自己，
  *   避免 props 名与宿主实现漂移（`cdkHint`、`kind`、`pickLabel`）。
- * - **可写字段名**：`panel.saveField(group, field, value)` 的 `field` 来自后端
+ * - **可写字段名**：`panel.saveConfig([{ group, field, value }])` 的 `field` 来自后端
  *   `ComponentHint.field`；`FieldOf` 把分组与字段配对，写错分组或拼错都会报错。
  *
  * 组件从 `contracts.ts` 导入（统一入口），不直接引用本文件。
