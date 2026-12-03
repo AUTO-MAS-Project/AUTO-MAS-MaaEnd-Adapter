@@ -663,6 +663,7 @@ async def test_stage_queue_keeps_each_task_independent(
         "separate_instances",
         "ambiguous_extra",
         "ambiguous_extra_failure",
+        "early_eof",
     ],
 )
 async def test_duplicate_task_terminals_keep_retry_ids(
@@ -684,12 +685,12 @@ async def test_duplicate_task_terminals_keep_retry_ids(
     ]
     _write_json(queue_path, queue)
     statuses = []
+    queue_log = installation / "debug/2026-12-02-1.log"
 
     async def upstream_result(worker, offsets):
         first = len(runtime.launches) == 1
-        if first and scenario == "single_retry":
-            results = ["失败", "完成"]
-        elif first and scenario == "separate_instances":
+        early_eof = first and scenario == "early_eof"
+        if first and scenario in {"single_retry", "separate_instances", "early_eof"}:
             results = ["失败", "完成"]
         elif first and scenario == "ambiguous_extra":
             results = ["完成", "失败", "完成"]
@@ -702,7 +703,19 @@ async def test_duplicate_task_terminals_keep_retry_ids(
             for result in results
             for line in ("任务开始: AutoEssence\n", f"任务{result}: AutoEssence\n")
         ]
-        await worker.check_log(lines, datetime.now().astimezone(), if_stream_end=True)
+        if not early_eof:
+            queue_log.parent.mkdir(exist_ok=True)
+            with queue_log.open("a", encoding="utf-8") as log:
+                log.write(
+                    "收到 state-changed，已刷新运行时状态, kind: tasks-completed\n"
+                )
+        stdout = asyncio.StreamReader()
+        stdout.feed_data("".join(lines).encode("utf-8"))
+        stdout.feed_eof()
+        worker.maaend_process_manager.launched_process = SimpleNamespace(
+            pid=10, returncode=1 if early_eof else 0, stdout=stdout
+        )
+        await _WAIT_MAAEND_STAGE(worker, offsets)
         statuses.append(worker.cur_user_log.status)
 
     monkeypatch.setattr(auto_proxy.AutoProxyTask, "_wait_maaend_stage", upstream_result)
@@ -710,7 +723,7 @@ async def test_duplicate_task_terminals_keep_retry_ids(
     expected = [ids]
     if scenario == "separate_instances":
         expected.append(["idA"])
-    elif scenario in {"ambiguous_extra", "ambiguous_extra_failure"}:
+    elif scenario in {"ambiguous_extra", "ambiguous_extra_failure", "early_eof"}:
         expected.append(ids)
     assert [
         [task["id"] for task in attempt] for attempt in runtime.launches
