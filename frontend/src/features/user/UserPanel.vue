@@ -75,20 +75,36 @@ const dailyChoices = computed(() =>
   choices([...new Set([...dailyTasks, ...dailyOnce.value])].filter(canConfigureTask), t)
 )
 const extraFields = computed(() => {
-  const fields: Array<string | { field: string; type: 'select'; options: ResourceOptions['servers'] }> =
-    ['Id', 'Password']
-  if (!cloudWeb.value && resources.value?.servers.length) {
-    const options = resources.value.servers
-    const saved = String(info.value.Resource ?? '')
-    fields.push({
+  const fields = [
+    {
+      field: 'Id',
+      hint: cloudWeb.value ? undefined : t('basicAccountIdHint'),
+      placeholder: t('basicAccountIdPlaceholder'),
+      grid: { md: 8 },
+    },
+    {
+      field: 'Password',
+      hint: t('basicPasswordHint'),
+      placeholder: t('basicPasswordPlaceholder'),
+      grid: { md: 8 },
+    },
+  ]
+  if (cloudWeb.value || !resources.value?.servers.length) return fields
+
+  const options = resources.value.servers
+  const saved = String(info.value.Resource ?? '')
+  return [
+    ...fields,
+    {
       field: 'Resource',
       type: 'select',
+      placeholder: t('basicServerPlaceholder'),
+      grid: { md: 12, startRow: true },
       options: saved && !options.some(option => option.value === saved)
         ? [{ value: saved, label: saved }, ...options]
         : options,
-    })
-  }
-  return fields
+    },
+  ]
 })
 
 async function reload(force = false) {
