@@ -149,7 +149,10 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     user_ui = config_editor_context(user)
     assert user_ui.blocks is None
     assert user_ui.frontendSurfaces == {"user": user_mount}
-    assert user_ui.nativeSession == "config"
+    assert any(
+        hint["field"] == "edit_native" and hint["editable"]
+        for hint in user._get_ui_hints()["action"]
+    )
     assert [(pool.key, pool.kind) for pool in user_ui.backupTargets] == [
         ("mas", "user"),
         ("native", "script"),

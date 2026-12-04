@@ -123,20 +123,6 @@ async def user_context(script_id: UUID, user: UserPanel):
     }
 
 
-@router.post("/editor/user/{script_id}/{user_id}/import")
-async def import_config(script_id: UUID, user: UserPanel):
-    if user.is_locked or _script(script_id).is_locked:
-        raise HTTPException(409, "配置正在使用")
-    if user.Info.Base == "native":
-        raise HTTPException(422, "原生来源直接使用 MaaEnd 原有配置")
-    owner = None if user.Info.Base == "shared" else str(user.uid)
-    try:
-        await Config.import_script_config_file(str(script_id), owner)
-    except (OSError, ValueError, RuntimeError) as exc:
-        raise HTTPException(422, str(exc)) from exc
-    return {"ok": True}
-
-
 @router.get("/editor/plan/{plan_id}")
 async def plan_context(plan: PlanPanel):
     return {"mode": plan.Info.Mode, "rotateDays": plan.Info.RotateDays}

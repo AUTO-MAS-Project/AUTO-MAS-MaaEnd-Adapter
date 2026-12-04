@@ -20,7 +20,7 @@
 /api/scripts/maaend/*。
 """
 
-from pathlib import Path
+from functools import partial
 from typing import Any
 
 from auto_mas_core import (
@@ -30,6 +30,7 @@ from auto_mas_core import (
     ScriptEntry,
     ScriptTypeDecl,
     TaskMode,
+    config_manager,
 )
 from auto_mas_core.adapters.script import DesktopSessionProbe
 
@@ -130,26 +131,6 @@ class Plugin(ScriptAdapterPlugin):
         activity_game="endfield",
     )
 
-    def validate_update(self, data: dict[str, Any]) -> None:
-        """保存托管配置前校验终末地启动器路径（宿主同步调用）。"""
-        MaaEndConfigService.validate_update(data)
-
-    async def import_config(
-        self,
-        script: ScriptEntry,
-        target_directory: Path,
-        *,
-        user_id: str | None = None,
-    ) -> None:
-        """把 MaaEnd 安装目录里的上游配置导入到 MAS 配置目录。"""
-        MaaEndConfigService.import_config(script, target_directory, user_id=user_id)
-
-    async def initialize(self, script: ScriptEntry) -> None:
-        """托管激活后迁移历史 LaunchMode 取值（Client → MaaEnd/MAS）。"""
-        service = getattr(self, "_config_service", None) or config_service()
-        await service.initialize(script)
-        service.schedule_preload(script, background_tasks=self.background_tasks)
-
     async def pre_enable(self) -> None:
         """绑定 MaaEnd 用到的关联配置集合，并保管本插件的能力服务。
 
@@ -173,8 +154,45 @@ class Plugin(ScriptAdapterPlugin):
         )
         self._config_service = _config_service
 
+    async def on_enable(self) -> None:
+        service = self._config_service
+
+        def schedule(script: MaaEndConfig) -> None:
+            if not script.deleted:
+                service.schedule_preload(script, background_tasks=self.background_tasks)
+
+        def on_collection(sender, event) -> None:
+            if isinstance(event.entry, MaaEndConfig):
+                config_manager.on_commit(partial(schedule, event.entry))
+            for uid in event.reloaded_uids or ():
+                script = sender.get(uid)
+                if isinstance(script, MaaEndConfig):
+                    config_manager.on_commit(partial(schedule, script))
+
+        def on_script_change(sender, event) -> None:
+            if (event.group, event.field) in {
+                ("Info", "Path"),
+                ("Game", "ControllerType"),
+            }:
+                config_manager.on_commit(partial(schedule, sender))
+
+        Config.ScriptConfig.connect(on_collection, phase="both", kind="add")
+        Config.ScriptConfig.connect(on_collection, kind="reload_type")
+        MaaEndConfig.connect(on_script_change, kind="set")
+
+        def disconnect() -> None:
+            Config.ScriptConfig.disconnect(on_collection, phase="both", kind="add")
+            Config.ScriptConfig.disconnect(on_collection, kind="reload_type")
+            MaaEndConfig.disconnect(on_script_change, kind="set")
+
+        self._disconnect_config_signals = disconnect
+
     async def on_disable(self) -> None:
         """卸下本实例保管的服务引用，避免禁用后仍从模块级入口取到。"""
+        disconnect = getattr(self, "_disconnect_config_signals", None)
+        if disconnect is not None:
+            disconnect()
+            self._disconnect_config_signals = None
         global _config_service
         service = getattr(self, "_config_service", None)
         if _config_service is service:

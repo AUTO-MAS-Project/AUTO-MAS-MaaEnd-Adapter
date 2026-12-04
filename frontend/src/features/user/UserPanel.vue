@@ -22,6 +22,11 @@ const context = shallowRef<UserContext>()
 const resources = shallowRef<ResourceOptions>()
 const loading = ref(true)
 const importLoading = ref(false)
+const canImportNative = computed(() =>
+  panel.groups.value.find(group => group.name === 'action')?.hints.some(
+    hint => 'field' in hint && hint.field === 'import_native' && 'editable' in hint && hint.editable
+  )
+)
 const selectedGroupKey = ref('Infrastructure')
 let contextRevision = 0
 let optionsPath: string | null = null
@@ -151,13 +156,9 @@ async function retry() {
 
 function importConfig() {
   return runOperation(async () => {
-    const { confirmed } = await panel.confirm({ message: t('importConfirm'), danger: true })
-    if (!confirmed) return
     importLoading.value = true
     try {
-      await editorRequest(panel, 'POST', '/import')
-      status.value = t('importDone')
-      panel.notify('success', status.value)
+      await panel.runAction('action', 'import_native')
     } finally {
       importLoading.value = false
     }
@@ -260,7 +261,7 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
         :quick-config-binding="{ group: 'Info', field: 'IfQuickConfig' }"
       />
       <a-button
-        v-if="context?.path && info.Base !== 'native'"
+        v-if="context?.path && canImportNative"
         :disabled="disabled || panel.nativeSessionActive?.value"
         :loading="importLoading"
         @click="importConfig"

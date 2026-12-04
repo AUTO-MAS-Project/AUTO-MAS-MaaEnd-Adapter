@@ -35,6 +35,7 @@ from auto_mas_core.host.config import (
     encrypted,
     legacy,
     ref,
+    trigger_field,
     virtual_field,
 )
 from auto_mas_core.host.config_types import JsonDictString, JsonListString
@@ -62,7 +63,24 @@ from .plan import MaaEndPlanConfig
 
 class MaaEndUserConfig(UserEntry):
     related_config: ClassVar = {}
-    ui_native_session = "config"
+
+    @ui_visibility("action.edit_native")
+    def _edit_native_visibility(self) -> UiVisibility:
+        return self.native_config_visibility()
+
+    @ui_visibility("action.import_native")
+    def _import_native_visibility(self) -> UiVisibility:
+        return (
+            UiVisibility.HIDE
+            if self.Info.Base == _utils_constants.BASE_NATIVE
+            else UiVisibility.SHOW
+        )
+
+    @trigger_field("action.import_native", finish_on_cancel=True)
+    async def import_native(self) -> None:
+        from ..config_service import import_native_config
+
+        await import_native_config(self)
 
     class DataFields(AccountRunFields, AccountRunStatusFields):
         PeriodTaskRecords: JsonDictString = Field(
