@@ -1822,14 +1822,17 @@ class AutoProxyTask(AutoProxyWorker):
             while process.returncode is None:
                 await asyncio.sleep(0.2)
 
+        async def read_queue_completed(offsets: dict[Path, int]) -> bool:
+            lines = await asyncio.to_thread(
+                read_new_mxu_logs, self.maaend_root_path, offsets
+            )
+            return any(_MXU_TASKS_COMPLETED.search(line) for line in lines)
+
         async def wait_completed() -> None:
             # 与更新接管独立消费偏移，不能吃掉首阶段的下载记录。
             offsets = log_offsets.copy()
             while True:
-                lines = await asyncio.to_thread(
-                    read_new_mxu_logs, self.maaend_root_path, offsets
-                )
-                if any(_MXU_TASKS_COMPLETED.search(line) for line in lines):
+                if await read_queue_completed(offsets):
                     return
                 await asyncio.sleep(0.5)
 
@@ -1899,10 +1902,22 @@ class AutoProxyTask(AutoProxyWorker):
                 await self.cur_user_log.set_state(status="MaaEnd 日志读取失败")
             elif exit_task in done or monitor.done() or queue_completed:
                 await self.maaend_log_monitor.stop()
+                # stdout 可能先于 MXU 日志轮询结束，再查一次本轮日志的完成标记。
+                completed_by_log = queue_completed
+                if not completed_by_log and any(
+                    len(tasks) > 1 for tasks in (self.task_dict or {}).values()
+                ):
+                    try:
+                        completed_by_log = await read_queue_completed(
+                            log_offsets.copy()
+                        )
+                    except (OSError, UnicodeError) as error:
+                        logger.warning(f"MXU 队列完成标记读取失败: {error}")
                 await self.check_log(
                     self.maaend_log_monitor.log_contents,
                     self.maaend_log_monitor.latest_time,
                     if_stream_end=True,
+                    queue_completed=completed_by_log,
                 )
             if queue_completed and process.returncode is None:
                 # 队列结束不代表成功；先解析结果，再关掉挂起进程，避免更新接管继续等它。
@@ -3472,6 +3487,8 @@ class AutoProxyTask(AutoProxyWorker):
         log_content: list[str],
         latest_time: datetime,
         if_stream_end: bool = False,
+        *,
+        queue_completed: bool = False,
     ) -> None:
         """日志回调"""
 
@@ -3532,9 +3549,8 @@ class AutoProxyTask(AutoProxyWorker):
                 try:
                     task_name = ""
                     completed_task_names: set[str] = set()
-                    task_index = {
-                        k: {"index": 0, "list": list(v.keys())}
-                        for k, v in self.task_dict.items()
+                    task_results: dict[str, list[bool]] = {
+                        name: [] for name in self.task_dict
                     }
                     for log_line in self.cur_user_log.content:
                         match = re.search(r"任务开始:\s*(.+)", log_line)
@@ -3543,20 +3559,34 @@ class AutoProxyTask(AutoProxyWorker):
                             task_name in self.task_dict
                             and f"任务完成: {task_name}" in log_line
                         ):
-                            self.task_dict[task_name][
-                                task_index[task_name]["list"][
-                                    task_index[task_name]["index"]
-                                ]
-                            ] = False
-                            completed_task_names.add(
-                                self.task_name_map.get(task_name, task_name)
-                            )
-                            task_index[task_name]["index"] += 1
+                            task_results[task_name].append(True)
                         elif (
-                            task_name in task_index
+                            task_name in task_results
                             and f"任务失败: {task_name}" in log_line
                         ):
-                            task_index[task_name]["index"] += 1
+                            task_results[task_name].append(False)
+
+                    # 日志只有任务名。提前退出时，即使终态数量恰好相等，
+                    # 也可能是前一个实例重试、后一个实例尚未运行。
+                    for task_name, results in task_results.items():
+                        task_ids = list(self.task_dict[task_name])
+                        if (
+                            len(task_ids) > 1
+                            and any(results)
+                            and (not queue_completed or len(results) != len(task_ids))
+                        ):
+                            logger.warning(
+                                f"MaaEnd 日志中的任务「{task_name}」无法确认实例归属，保留同名实例待补跑"
+                            )
+                            continue
+                        if len(task_ids) == 1:
+                            results = [any(results)]
+                        for target_id, completed in zip(task_ids, results):
+                            if completed:
+                                self.task_dict[task_name][target_id] = False
+                                completed_task_names.add(
+                                    self.task_name_map.get(task_name, task_name)
+                                )
 
                     if self.cur_user_config.Info.IfQuickConfig:
                         await self._mark_daily_once_tasks_completed(
