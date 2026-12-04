@@ -41,24 +41,24 @@ export const rewardTasks = new Set(['OperatorEXP', 'Promotions', 'SkillUp', 'Wea
 export const rewardOptions = ['RewardsSetA', 'RewardsSetB']
 
 export const taskGroups = {
-  Daily: [
+  Infrastructure: [
     'DijiangRewards',
-    'CreditShoppingN2',
+    'DeliveryJobs',
+    'SellProduct',
+    'AutoStockpile',
+    'AutoStockStaple',
+    'AutoSell',
     'VisitFriends',
-    'DailyRewards',
+    'CreditShoppingN2',
+  ],
+  Daily: [
+    'AutoEcoFarm',
     'EnvironmentMonitoring',
+    'TrialOfSwordmancy',
+    'DailyRewards',
     'ResourceRecycleStation',
     'PullCountCalculator',
   ],
-  Collection: [
-    'AutoEcoFarm',
-    'TrialOfSwordmancy',
-    'SellProduct',
-    'AutoSell',
-    'AutoStockStaple',
-    'AutoStockpile',
-  ],
-  Delivery: ['DeliveryJobs', 'SeizeDeliveryJobs'],
 }
 
 export function choices(values: readonly string[], t: (key: string) => string): Option[] {

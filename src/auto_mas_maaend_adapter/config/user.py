@@ -29,11 +29,7 @@ from auto_mas_core import UiVisibility, UserEntry, ui_visibility
 from auto_mas_core.host.config import (
     ConfigCollection,
     ConfigGroup,
-    DeclarativeBlock,
-    HostBlock,
-    PluginBlock,
     UiHintsMap,
-    UiVisibility,
     Virtual,
     collection,
     encrypted,
@@ -70,15 +66,6 @@ class MaaEndUserConfig(UserEntry):
     @ui_visibility("action.edit_native")
     def _edit_native_visibility(self) -> UiVisibility:
         return self.native_config_visibility()
-
-    ui_blocks = (
-        HostBlock("config_restore"),
-        DeclarativeBlock(("action",)),
-        DeclarativeBlock(("Info",)),
-        PluginBlock("user", fallback_groups=("Task",)),
-        DeclarativeBlock(("Notify",)),
-        HostBlock("webhooks"),
-    )
 
     class DataFields(AccountRunFields, AccountRunStatusFields):
         PeriodTaskRecords: JsonDictString = Field(

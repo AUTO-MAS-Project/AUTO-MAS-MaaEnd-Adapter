@@ -1,0 +1,67 @@
+.maaend-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.maaend-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.maaend-panel .ant-form-item {
+  margin-bottom: 16px;
+}
+
+/* 对齐 v5.10.0-beta.1：避免 SectionCard 默认 12px 压扁 large 控件与多选标签 */
+.maaend-panel :is(.ant-select-lg, .ant-input-lg, .ant-input-number-lg, .ant-btn-lg) {
+  font-size: 14px;
+}
+
+.maaend-panel .ant-input-number-lg {
+  border-radius: 8px;
+}
+
+.maaend-form-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--ant-color-text);
+}
+
+.maaend-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ant-color-text-secondary);
+}
+
+.maaend-section-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.maaend-sub-title {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ant-color-text-secondary);
+}
+
+.maaend-log-pre {
+  margin: 0;
+  max-height: 20rem;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 8px;
+  background: var(--ant-color-fill-quaternary);
+  color: var(--ant-color-text);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

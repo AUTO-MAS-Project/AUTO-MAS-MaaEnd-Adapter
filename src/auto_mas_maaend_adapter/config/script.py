@@ -29,11 +29,8 @@ from auto_mas_core import DesktopSessionRunFields, ScriptEntry
 from auto_mas_core.host.config import (
     ConfigCollection,
     ConfigGroup,
-    DeclarativeBlock,
     ExportContext,
-    HostBlock,
     NodeState,
-    PluginBlock,
     UiVisibility,
     Virtual,
     collection,
@@ -72,13 +69,6 @@ class MaaEndConfig(ScriptEntry):
     @ui_visibility("action.edit_native")
     def _edit_native_visibility(self) -> UiVisibility:
         return self.native_config_visibility()
-
-    ui_blocks = (
-        DeclarativeBlock(("Info",)),
-        DeclarativeBlock(("action",)),
-        PluginBlock("script", fallback_groups=("Game", "Run", "Update")),
-        HostBlock("game_binding"),
-    )
 
     class GameFields(ConfigGroup):
         LaunchMode: Literal["Client", "Launcher", "MAS", "MaaEnd"] = Field(
