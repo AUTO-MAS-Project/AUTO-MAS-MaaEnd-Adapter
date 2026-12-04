@@ -33,6 +33,15 @@ const { disabled, error, status, report, working, runOperation } = useOperationS
 const t = (key: string, params?: Record<string, string | number>) => translate(panel, key, params)
 const canStartNativeSession = computed(() => typeof panel.startNativeSession === 'function')
 const startNativeSession = () => panel.startNativeSession?.()
+const canImportNative = computed(() =>
+  panel.groups.value.find(group => group.name === 'action')?.hints.some(
+    hint => 'field' in hint && hint.field === 'import_native' && 'editable' in hint && hint.editable
+  )
+)
+const importConfig = () =>
+  runOperation(async () => {
+    await panel.runAction('action', 'import_native')
+  })
 
 const context = shallowRef<ScriptContext>()
 const loading = shallowRef(true)
@@ -534,8 +543,12 @@ async function retryLoad() {
     />
 
     <SectionCard variant="plain" :title="t('basicInfo')">
-      <template v-if="canStartNativeSession" #actions>
+      <template v-if="canStartNativeSession || canImportNative" #actions>
+        <a-button v-if="canImportNative" :disabled="disabled" @click="importConfig">
+          {{ t('importConfig') }}
+        </a-button>
         <a-button
+          v-if="canStartNativeSession"
           type="primary"
           :disabled="disabled"
           :loading="working || Boolean(panel.nativeSessionLoading?.value)"

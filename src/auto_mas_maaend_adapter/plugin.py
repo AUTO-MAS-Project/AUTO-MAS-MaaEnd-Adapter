@@ -21,7 +21,6 @@
 """
 
 from functools import partial
-from pathlib import Path
 from typing import Any
 
 from auto_mas_core import (
@@ -131,16 +130,6 @@ class Plugin(ScriptAdapterPlugin):
         game_kinds=("emulator", "client"),
         activity_game="endfield",
     )
-
-    async def import_config(
-        self,
-        script: ScriptEntry,
-        target_directory: Path,
-        *,
-        user_id: str | None = None,
-    ) -> None:
-        """把 MaaEnd 安装目录里的上游配置导入到 MAS 配置目录。"""
-        MaaEndConfigService.import_config(script, target_directory, user_id=user_id)
 
     async def pre_enable(self) -> None:
         """绑定 MaaEnd 用到的关联配置集合，并保管本插件的能力服务。

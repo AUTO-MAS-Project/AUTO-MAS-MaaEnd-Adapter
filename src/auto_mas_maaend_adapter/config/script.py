@@ -35,6 +35,7 @@ from auto_mas_core.host.config import (
     Virtual,
     collection,
     encrypted,
+    trigger_field,
     ui_visibility,
     virtual_field,
 )
@@ -69,6 +70,16 @@ class MaaEndConfig(ScriptEntry):
     @ui_visibility("action.edit_native")
     def _edit_native_visibility(self) -> UiVisibility:
         return self.native_config_visibility()
+
+    @ui_visibility("action.import_native")
+    def _import_native_visibility(self) -> UiVisibility:
+        return UiVisibility.SHOW if self.Info.Path else UiVisibility.HIDE
+
+    @trigger_field("action.import_native", finish_on_cancel=True)
+    async def import_native(self) -> None:
+        from ..config_service import import_native_config
+
+        await import_native_config(self)
 
     class GameFields(ConfigGroup):
         LaunchMode: Literal["Client", "Launcher", "MAS", "MaaEnd"] = Field(
