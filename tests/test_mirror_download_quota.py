@@ -4,11 +4,13 @@ import hashlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from packaging.version import Version
 
 from auto_mas_maaend_adapter.expander import MaaEndExpander
 from auto_mas_maaend_adapter.tools import script_update
+from auto_mas_maaend_adapter.tools.script_update import request_release
 
 MIRROR = "https://mirror.example/maaend.zip"
 PACKAGE = b"mock official MaaEnd archive"
@@ -173,6 +175,47 @@ async def test_github_prefetch_remains_for_no_cdk_and_exact_native_recovery(
     if recover_native:
         assert exact.await_count == 2
         exact.assert_awaited_with(Version("3.3.0"), "v3.3.0")
+
+
+@pytest.mark.parametrize(
+    ("beta_published", "expected_tag"),
+    [
+        ("2026-11-26T14:37:11Z", "v3.3.0"),
+        ("2026-11-28T14:37:11Z", "v3.3.0-rc.1"),
+    ],
+)
+async def test_beta_channel_recovers_after_same_version_promotion(
+    providers, monkeypatch, beta_published, expected_tag
+):
+    p = providers
+    p.config.Update.Channel = "beta"
+    monkeypatch.setattr(
+        script_update, "read_install", lambda _: (Version("3.3.0"), "x86_64")
+    )
+    receipt = script_update.script_install.record_path(p.root, "installed.json")
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write_text('{"version":"3.3.0rc1"}', encoding="utf-8")
+    payload = [
+        {**release("v3.3.0-rc.1"), "prerelease": True, "published_at": beta_published},
+        {**release("v3.3.0"), "published_at": "2026-11-27T12:29:53Z"},
+    ]
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    monkeypatch.setattr(
+        script_update.httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport=transport, **kwargs),
+    )
+    monkeypatch.setattr(script_update, "request_release", request_release)
+    p.auth.side_effect = None
+    p.auth.return_value = {
+        "data": {"version_name": expected_tag, "update_type": "full", "url": MIRROR}
+    }
+
+    prepared = await script_update.prepare_update(p.root, p.config)
+
+    assert prepared.target == Version(expected_tag)
+    assert prepared.destination.read_bytes() == PACKAGE
 
 
 @pytest.mark.parametrize(
