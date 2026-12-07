@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.0.0.dev1] - 2026-12-08
+
+- 用于 AUTO-MAS 5.10.0b2 源码开发环境中的旧配置与 v2 面板联调。
+
 - 支持托管云终末地网页端，使用 MaaEnd 自带的网页壳和当前登录的账号。
 - 推送报错截图时跳过物品识别诊断图（IconRecognitionDiagnosticScreencap），避免占掉截图名额。
 
