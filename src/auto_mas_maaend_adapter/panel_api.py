@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from auto_mas_core import Config, Plugin
+from auto_mas_core import Config, Plugin, TaskMode
 from auto_mas_core.host.core import GameManager, TaskManager
 from auto_mas_core.host.task_client import client_executable_path, client_launcher_path
 from auto_mas_core.host.utils import MAAEND_INVENTORY_TARGET_DEFAULTS
@@ -123,20 +123,6 @@ async def user_context(script_id: UUID, user: UserPanel):
     }
 
 
-@router.post("/editor/user/{script_id}/{user_id}/import")
-async def import_config(script_id: UUID, user: UserPanel):
-    if user.is_locked or _script(script_id).is_locked:
-        raise HTTPException(409, "配置正在使用")
-    if user.Info.Base == "native":
-        raise HTTPException(422, "原生来源直接使用 MaaEnd 原有配置")
-    owner = None if user.Info.Base == "shared" else str(user.uid)
-    try:
-        await Config.import_script_config_file(str(script_id), owner)
-    except (OSError, ValueError, RuntimeError) as exc:
-        raise HTTPException(422, str(exc)) from exc
-    return {"ok": True}
-
-
 @router.get("/editor/plan/{plan_id}")
 async def plan_context(plan: PlanPanel):
     return {"mode": plan.Info.Mode, "rotateDays": plan.Info.RotateDays}
@@ -187,7 +173,16 @@ async def start_update(script: ScriptPanel, service: MaaEndService):
     if script.is_locked:
         raise HTTPException(409, "托管正在运行")
     try:
-        task_id = await TaskManager.start_maintenance(str(script.uid))
+        task_id = await TaskManager.start(
+            TaskMode.SCRIPT_CONFIG,
+            {
+                0: {
+                    "uid": str(script.uid),
+                    "children": {0: {"uid": "default"}},
+                    "params": {"operation": "update_game"},
+                }
+            },
+        )
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(409, str(exc)) from exc
     service.panel_updates[script.uid] = task_id

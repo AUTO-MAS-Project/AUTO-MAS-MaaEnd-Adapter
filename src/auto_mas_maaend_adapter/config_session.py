@@ -114,9 +114,9 @@ class MaaEndSessionMixin:
     结束不回写 MAS 配置，安装 config/ 由展开器的任务前快照还原（临时注入，看完还原）。
     """
 
-    def __init__(self, expander, user, config):
+    def __init__(self, expander, user, config, *, device=None):
         """绑定展开器、账号运行节点与已锁账号配置，解析本会话的配置来源与回写目录。"""
-        super().__init__(expander, user, config)
+        super().__init__(expander, user, config, device=device)
         self.script_config = expander.script_config
         self.cur_user_item = user
         self.cur_user_config = config

@@ -5,15 +5,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-from app.api.scripts import operations
+
 from app.config import ConfigCollection
 from app.core import Config, Publisher
 from app.core import Plugin as Plugins
 from app.core.task_manager import _TaskManager
 from app.core.ws import protocol
 from app.models.config import PluginRecord
+from app.models.task import TaskMode
 from app.utils.common.game_update import GameUpdateResult
-
 from auto_mas_maaend_adapter import manual_update
 from auto_mas_maaend_adapter.plugin import Plugin
 
@@ -26,7 +26,6 @@ async def scheduler(monkeypatch, isolated_host):
     manager = _TaskManager(plugin_expander=Plugins.resolve_script_expander)
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Publisher, "send", AsyncMock(return_value=True))
-    monkeypatch.setattr(operations, "TaskManager", manager)
     yield manager, scripts
     await manager.stop("ALL")
 
@@ -92,33 +91,39 @@ async def test_manual_update_uses_managed_script_without_accounts(
     monkeypatch.setattr(manual_update, "ensure_game_updated", update)
     manager.task_ended.connect(on_ended, sender=manager)
     try:
-        result = await operations.start_operation(
-            operations.ScriptOperationIn(targetId=str(script_id))
+        task_id = await manager.start(
+            TaskMode.SCRIPT_CONFIG,
+            {
+                0: {
+                    "uid": str(script_id),
+                    "children": {0: {"uid": "default"}},
+                    "params": {"operation": "update_game"},
+                }
+            },
         )
-        assert result.code == 200, result.message
         if outcome == "cancelled":
             await asyncio.wait_for(entered.wait(), timeout=4)
-            assert not manager.get_runtime_snapshot().tasks
-            await asyncio.wait_for(manager.stop(result.taskId), timeout=4)
+            assert manager.get_runtime_snapshot().tasks
+            await asyncio.wait_for(manager.stop(str(task_id)), timeout=4)
             assert stopped.is_set()
         await asyncio.wait_for(ended.wait(), timeout=4)
     finally:
         manager.task_ended.disconnect(on_ended, sender=manager)
 
-    status = manager.get_task_status(result.taskId)
+    status = manager.get_task_status(str(task_id))
     assert status.status == task_status
-    tree = manager.get_task(result.taskId)
+    tree = manager.get_task(str(task_id))
     (script,) = tree["scripts"]["data"].values()
     assert "读取更新清单" in script["current"]["log"]
     if outcome != "cancelled":
         assert conclusion in script["current"]["log"]
     (user,) = script["users"]["data"].values()
     assert user["info"]["user_id"] == "default"
-    assert user["info"]["name"] == "终末地客户端更新"
+    assert user["info"]["name"] == "共享配置"
     assert user["info"]["status"] == user_status
     if outcome == "NeedManualUpdate":
         assert any(
-            call.kwargs["id"] == result.taskId
+            call.kwargs["id"] == str(task_id)
             and call.kwargs["type"] == protocol.TASK_NOTICE
             and call.kwargs["data"].sourceScriptType == "MaaEnd"
             and call.kwargs["data"].message == conclusion

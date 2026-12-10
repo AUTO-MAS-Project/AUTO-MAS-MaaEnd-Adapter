@@ -17,7 +17,6 @@
 """MaaEnd 配置与资源操作，依赖由宿主提供的配置集合和游戏设置读取能力。"""
 
 import asyncio
-import shutil
 import uuid
 from collections.abc import Callable
 from functools import partial
@@ -26,9 +25,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from auto_mas_core import BackgroundTaskGroup
 from auto_mas_core.host.config import ConfigCollection, ConfigEntry
+from auto_mas_core.host.config_errors import ReportableError
 from auto_mas_core.host.task_client import client_executable_path
 from auto_mas_core.host.utils import (
     BASE_INDEPENDENT,
+    BASE_NATIVE,
     BASE_SHARED,
     get_logger,
     normalize_base_source,
@@ -54,6 +55,27 @@ class DisplayTypeReader(Protocol):
     def __call__(self, exe_path: Path, *, preferred_value_name: str) -> str | None: ...
 
 
+async def import_native_config(owner) -> None:
+    """在托管配置锁内选定导入范围，并等待文件替换真正结束。"""
+    async with owner.lock_native_import() as script:
+        base = (
+            BASE_SHARED if owner is script else normalize_base_source(owner.Info.Base)
+        )
+        if base == BASE_NATIVE:
+            raise ReportableError("原生来源直接使用 MaaEnd 原有配置")
+        target = owner.native_import_directory(shared=base == BASE_SHARED)
+        try:
+            await asyncio.to_thread(
+                MaaEndConfigService.import_config,
+                script,
+                target,
+                user_id=None if base == BASE_SHARED else str(owner.uid),
+            )
+        except OSError as error:
+            logger.opt(exception=True).warning("MaaEnd 配置导入失败")
+            raise ReportableError("MaaEnd 配置导入失败，请检查配置目录权限") from error
+
+
 class MaaEndConfigService:
     """持有专项配置策略；模型只接收已解析的展示数据，不负责资源 IO。"""
 
@@ -77,28 +99,6 @@ class MaaEndConfigService:
             raise TypeError("托管配置类型错误, 不是 MaaEnd 类型")
         return script
 
-    async def initialize(self, script: ConfigEntry) -> None:
-        """配置激活后迁移历史 Client 启动方式，在当前任务中提交。"""
-        if not isinstance(script, RuntimeMaaEndConfig):
-            return
-        if (
-            script.Game.LaunchMode != "Client"
-            or script.Info.Path is None
-            or script.Game.ControllerType == CLOUD_WEB_CONTROLLER
-        ):
-            return
-        root = script.Info.Path
-        if not (root / "interface.json").is_file():
-            return
-        options = await asyncio.to_thread(try_load_maaend_options, root)
-        if options is not None:
-            script.Game.LaunchMode = (
-                "MaaEnd"
-                if script.Game.ControllerType in options["launchGameControllers"]
-                else "MAS"
-            )
-            await script.commit()
-
     def schedule_preload(
         self, script: ConfigEntry, *, background_tasks: BackgroundTaskGroup
     ) -> None:
@@ -121,6 +121,8 @@ class MaaEndConfigService:
             while self._pending_preloads:
                 uid = next(iter(self._pending_preloads))
                 script = self._pending_preloads.pop(uid)
+                if script.deleted:
+                    continue
                 root = script.Info.Path
                 if root is None:
                     continue
@@ -166,19 +168,6 @@ class MaaEndConfigService:
             )
         return options
 
-    # 下面两个回调来自宿主脚本配置契约（保存前校验、从脚本目录导入配置）。
-    # 插件的 ScriptTypeDecl 还没有对应声明位，宿主目前只认内置专项的 handler，
-    # 因此它们暂时没有调用点；宿主补齐声明位后接上，不要当死代码删掉。
-    @staticmethod
-    def validate_update(data: dict[str, Any]) -> None:
-        launcher_path = (data.get("Game") or {}).get("LauncherPath")
-        if launcher_path and not _service_endfield_launcher.is_launcher_exe(
-            Path(launcher_path)
-        ):
-            raise ValueError(
-                "终末地启动器路径无效，请选择鹰角官方启动器 Launcher.exe 或 Games.exe"
-            )
-
     @staticmethod
     def import_config(
         script: ConfigEntry,
@@ -190,10 +179,23 @@ class MaaEndConfigService:
         if not isinstance(script, RuntimeMaaEndConfig):
             raise TypeError("托管配置类型错误, 不是 MaaEnd 类型")
         if script.Info.Path is None:
-            raise ValueError("Path未配置，请检查路径设置")
+            raise ReportableError("请先设置 MaaEnd 安装路径")
         source_directory = script.Info.Path / "config"
-        if not (source_directory / "mxu-MaaEnd.json").exists():
-            raise FileNotFoundError(
+        source = source_directory.resolve()
+        if (
+            source != script.Info.Path.resolve() / "config"
+            or source.is_relative_to(target_directory)
+            or target_directory.is_relative_to(source)
+            or (target_directory.exists() and not target_directory.is_dir())
+            or any(
+                path.is_symlink() or path.is_junction()
+                for directory in (source, target_directory)
+                for path in directory.rglob("*")
+            )
+        ):
+            raise ReportableError("MaaEnd 原生配置目录与导入目标冲突，或包含目录链接")
+        if not (source / "mxu-MaaEnd.json").is_file():
+            raise ReportableError(
                 "MaaEnd 配置文件不存在, 请检查 MaaEnd 路径设置或先启动 MaaEnd 完成配置文件生成"
             )
         owner = user_id or "Default"
@@ -209,23 +211,16 @@ class MaaEndConfigService:
             )
         ]
         for archive_user_id, user in archive_users or [(owner, None)]:
-            try:
-                archive_mas_backup(
-                    script_id=str(script.uid),
-                    user_id=archive_user_id,
-                    mas_dir=target_directory,
-                    overlay=read_overlay_values(user) if user is not None else None,
-                    force=True,
-                    base=base,
-                )
-            except Exception:
-                logger.opt(exception=True).warning(
-                    "MaaEnd 导入前 MAS 配置归档失败，已跳过（不阻断导入）"
-                )
-        # 只读文件也须清理，避免残留内容导致覆盖失败。
-        _utils_io.force_rmtree(target_directory)
-        target_directory.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source_directory, target_directory, dirs_exist_ok=True)
+            archive_mas_backup(
+                script_id=str(script.uid),
+                user_id=archive_user_id,
+                mas_dir=target_directory,
+                overlay=read_overlay_values(user) if user is not None else None,
+                force=True,
+                base=base,
+            )
+        target_directory.parent.mkdir(parents=True, exist_ok=True)
+        _utils_io.swap_in_dir(source, target_directory)
 
     def resolve_launcher_path(self, script_id: str) -> Path:
         script = self._get_script(script_id)

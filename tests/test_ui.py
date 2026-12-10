@@ -6,6 +6,9 @@ from shutil import copy2, copytree
 from zipfile import ZipFile
 
 import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
 from app.api import plan_router, plugin_router
 from app.api._config_editors import config_editor_context
 from app.config import ConfigCollection, config_manager
@@ -18,8 +21,6 @@ from app.plugin.frontend import MountedFrontend
 from app.plugin.http import HttpRegistry
 from app.plugin.runtime.metadata import parse_to_plugin_record
 from app.plugin.types import PluginState
-from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
 
 NAME = "maaend_adapter"
 MODULE = "auto_mas_maaend_adapter"
@@ -149,7 +150,10 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     user_ui = config_editor_context(user)
     assert user_ui.blocks is None
     assert user_ui.frontendSurfaces == {"user": user_mount}
-    assert user_ui.nativeSession == "config"
+    assert any(
+        hint["field"] == "edit_native" and hint["editable"]
+        for hint in user._get_ui_hints()["action"]
+    )
     assert [(pool.key, pool.kind) for pool in user_ui.backupTargets] == [
         ("mas", "user"),
         ("native", "script"),
