@@ -32,6 +32,7 @@ from auto_mas_core.devices.task import game_device_id, game_target_id
 from auto_mas_core.host import core_notify_report as _node_report
 from auto_mas_core.host.config import ConfigCollection, config_manager
 from auto_mas_core.host.core import Config, GameMaintenance, Notify, Publisher
+from auto_mas_core.host.core_downloads import download_method, download_observer
 from auto_mas_core.host.core_notify_task_content import (
     push_maintenance_notice,
     screenshot_entries,
@@ -47,6 +48,7 @@ from auto_mas_core.host.models_notification_report import (
     UserReportText,
 )
 from auto_mas_core.host.models_schema import DownloadRequest, WSTaskNoticeData
+from auto_mas_core.host.models_task import WSTaskPrefetchData
 from auto_mas_core.host.services import script_install
 from auto_mas_core.host.task_client import client_executable_path, client_launcher_path
 from auto_mas_core.host.task_emulator_core import close_emulator
@@ -498,18 +500,80 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         await push_dispatch_log(self.script_info, "正在检查 MaaEnd 程序更新…")
         point(self, "script_update")
 
-        async def progress(downloaded: int, total: int, speed: float) -> None:
-            await self.script_info.set_log(
-                f"MaaEnd 更新下载：{downloaded / 1024**2:.1f} / {total / 1024**2:.1f} MB"
+        target_name = self.script_info.info.name or "MaaEnd"
+        stage_method = ""
+        stage_status = "正在检查更新"
+        stage_package = ""
+
+        task = self.task_info
+        has_runtime_api = hasattr(task, "begin_runtime_prefetch")
+        session_id = task.begin_runtime_prefetch() if has_runtime_api else None
+        previous_prefetch = None if has_runtime_api else task.current.prefetch
+
+        async def publish_prefetch(data: WSTaskPrefetchData | None) -> None:
+            if has_runtime_api:
+                assert session_id is not None
+                await task.update_runtime_prefetch(session_id, data)
+            elif task.current.prefetch != data:
+                task.current.prefetch = data
+                await task.commit()
+
+        async def on_stage(method: str, status: str, package: str) -> None:
+            nonlocal stage_method, stage_status, stage_package
+            stage_method = method
+            stage_status = status
+            if package:
+                stage_package = package
+            await publish_prefetch(
+                WSTaskPrefetchData(
+                    target=target_name,
+                    method=stage_method,
+                    status=stage_status,
+                    package=stage_package,
+                )
             )
 
+        async def progress(downloaded: int, total: int, speed: float) -> None:
+            await publish_prefetch(
+                WSTaskPrefetchData(
+                    target=target_name,
+                    method=stage_method,
+                    status=stage_status or "下载中",
+                    package=stage_package,
+                    progress=f"{min(downloaded / total, 1):.1%}" if total > 0 else "",
+                    size=f"{downloaded / 1024**2:.1f}/{total / 1024**2:.1f} MiB"
+                    if total > 0
+                    else f"{downloaded / 1024**2:.1f} MiB",
+                    rate=f"{speed / 1024**2:.1f} MiB/s" if speed > 0 else "",
+                )
+            )
+
+        upstream_observer = download_observer.get()
+
+        def observe_download(
+            path: Path, downloaded: int, total: int, speed: float
+        ) -> None:
+            nonlocal stage_method
+            actual = download_method.get()
+            if actual and stage_method in {"", "FluxDown", "httpx"}:
+                stage_method = actual
+            if upstream_observer is not None:
+                upstream_observer(path, downloaded, total, speed)
+
+        observer_token = download_observer.set(observe_download)
         try:
+            await publish_prefetch(
+                WSTaskPrefetchData(target=target_name, status="正在检查更新")
+            )
             request = ScriptUpdateRequest(
                 str(self.script_info.info.script_id), "MaaEnd"
             )
             if self._update_candidate is not None and not isinstance(
                 self._update_candidate, str
             ):
+                await on_stage(
+                    "", "正在校验并安装", self._update_candidate.destination.name
+                )
                 result = await run_script_update(
                     request, script_update.apply_update, root, self._update_candidate
                 )
@@ -522,6 +586,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
                     root,
                     self.script_config,
                     progress=progress,
+                    on_stage=on_stage,
                 )
         except (script_install.InstallUnsafeError, FluxdownCancelUnconfirmed):
             point(self, "script_update", state="failed")
@@ -543,6 +608,14 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         else:
             point(self, "script_update", state="succeeded", key="checked")
             await push_dispatch_log(self.script_info, result)
+        finally:
+            download_observer.reset(observer_token)
+            if has_runtime_api:
+                assert session_id is not None
+                await task.finish_runtime_prefetch(session_id)
+            elif task.current.prefetch != previous_prefetch:
+                task.current.prefetch = previous_prefetch
+                await task.commit()
         await self._refresh_after_program_install(root)
         self._program_update_prepared = True
 

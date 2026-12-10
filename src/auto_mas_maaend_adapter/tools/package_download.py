@@ -1,10 +1,14 @@
 """GitHub 按差异量重建，自建站限定版本范围；均以官方整包 SHA256 验收。"""
 
+import asyncio
+import concurrent.futures
 import json
 import os
 import shutil
 import threading
+import time
 import zipfile
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
@@ -24,12 +28,15 @@ from auto_mas_core.host.utils import get_logger
 from packaging.version import Version
 
 DownloadProgress = transport.DownloadProgress
+SyncDownloadProgress = Callable[[int, int, float], None]
+StageProgress = Callable[[str, str], Awaitable[None]]
 MAX_PATCH_BYTES = _zip_delta.MAX_PATCH_BYTES
 apply_patch = _zip_delta.apply_patch
 rebuild_zip = _zip_range.rebuild_zip
 
 logger = get_logger("MaaEnd 增量下载")
 MAX_INDEX_BYTES = 512 * 1024
+_PROGRESS_INTERVAL_SECONDS = 1.0
 
 
 def read_policy(
@@ -108,23 +115,60 @@ def _rebuild_remote(
     proxy: httpx.Proxy | None,
     guard_speed: bool,
     cancelled: threading.Event,
-) -> None:
+    *,
+    progress: SyncDownloadProgress | None = None,
+) -> int:
     """复用现有 Range 读取器的区间校验、预算与取消，不复用 MFW 的文件树安装语义。"""
+    budget = int(size * 0.4)
     guard = RangeSpeedGuard() if guard_speed else None
     if guard is not None:
-        guard.planned_total = int(size * 0.4)
+        guard.planned_total = budget
         guard.phase = "ZIP 重建"
+    window_start = time.monotonic()
+    window_received = 0
+    started_reporting = False
+
+    def on_chunk(current_reader: RangeHTTPReader) -> None:
+        nonlocal window_start, window_received, started_reporting
+        if guard is not None:
+            guard.observe(current_reader)
+        if progress is None or cancelled.is_set():
+            return
+        received = current_reader.received
+        now = time.monotonic()
+        elapsed = now - window_start
+        if not started_reporting:
+            started_reporting = True
+            window_start = now
+            window_received = received
+            progress(received, budget, 0.0)
+            return
+        if elapsed >= _PROGRESS_INTERVAL_SECONDS:
+            speed = (received - window_received) / elapsed if elapsed > 0 else 0.0
+            window_start = now
+            window_received = received
+            progress(received, budget, speed)
+
     with httpx.Client(proxy=proxy, follow_redirects=True, timeout=30) as client:
         reader = RangeHTTPReader(
             client,
             url,
             expected_size=size,
-            max_bytes=int(size * 0.4),
+            max_bytes=budget,
             cancelled=cancelled.is_set,
             over_limit_reason="变化或区间读取超过整包 40%，回退全量",
-            on_chunk=guard.observe if guard is not None else None,
+            on_chunk=on_chunk if guard is not None or progress is not None else None,
         )
         try:
+            if (
+                progress is not None
+                and not started_reporting
+                and not cancelled.is_set()
+            ):
+                started_reporting = True
+                window_start = time.monotonic()
+                window_received = reader.received
+                progress(reader.received, budget, 0.0)
             reused, changed = rebuild_zip(
                 baseline,
                 reader,
@@ -137,6 +181,7 @@ def _rebuild_remote(
             logger.info(
                 f"MaaEnd ZIP 重建通过官方 SHA256：复用 {reused}，取回 {changed} 个条目，读取 {reader.fetched} 字节"
             )
+            return reader.received
         finally:
             reader.close()
 
@@ -193,6 +238,7 @@ async def download_incremental(
     official_url: str,
     guard_speed: bool = False,
     progress: DownloadProgress | None = None,
+    on_stage: StageProgress | None = None,
 ) -> bool:
     """先尝试 GitHub Range，再按发布范围尝试自建站；均失败时由调用方全量下载。"""
     directory = (
@@ -210,17 +256,71 @@ async def download_incremental(
             metadata["size"],
             metadata["sha256"],
         )
+        loop = asyncio.get_running_loop()
+        range_active = True
+        pending_future: concurrent.futures.Future[None] | None = None
+        future_lock = threading.Lock()
+
+        def _consume_future_error(done: concurrent.futures.Future[None]) -> None:
+            if done.cancelled():
+                return
+            with suppress(Exception):
+                done.exception()
+
+        def emit_range_progress(downloaded: int, total: int, speed: float) -> None:
+            nonlocal pending_future
+            if progress is None or not range_active:
+                return
+            with future_lock:
+                if not range_active or (
+                    pending_future is not None and not pending_future.done()
+                ):
+                    return
+
+                async def _deliver() -> None:
+                    if range_active:
+                        await progress(downloaded, total, speed)
+
+                try:
+                    future = asyncio.run_coroutine_threadsafe(_deliver(), loop)
+                except RuntimeError:
+                    return
+                future.add_done_callback(_consume_future_error)
+                pending_future = future
+
         try:
-            await script_install.run_worker(
-                _rebuild_remote,
-                baseline,
-                official_url,
-                destination,
-                size,
-                digest,
-                proxy,
-                guard_speed,
-            )
+            if on_stage is not None:
+                await on_stage("GitHub 增量", "下载中")
+            started_at = time.monotonic()
+            try:
+                received = await script_install.run_worker(
+                    _rebuild_remote,
+                    baseline,
+                    official_url,
+                    destination,
+                    size,
+                    digest,
+                    proxy,
+                    guard_speed,
+                    progress=emit_range_progress if progress is not None else None,
+                )
+            finally:
+                with future_lock:
+                    range_active = False
+                    inflight = pending_future
+                if inflight is not None:
+                    inflight.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await asyncio.wrap_future(inflight)
+            if progress is not None:
+                elapsed = time.monotonic() - started_at
+                actual_bytes = received if isinstance(received, int) else 0
+                total_bytes = actual_bytes if actual_bytes > 0 else int(size * 0.4)
+                await progress(
+                    actual_bytes,
+                    total_bytes,
+                    actual_bytes / elapsed if elapsed > 0 and actual_bytes > 0 else 0.0,
+                )
             return True
         except Exception as error:
             logger.info(f"GitHub 区间重建不可用（{type(error).__name__}），尝试自建站")
@@ -230,6 +330,8 @@ async def download_incremental(
             "https://data.auto-mas.top/api/v1/files/maaend/ReleaseOTA/"
             f"maaend-{architecture}-{channel}-delta/download"
         )
+        if on_stage is not None:
+            await on_stage("MAS 增量", "下载中")
         await download_file(
             public_url,
             patch,
@@ -240,6 +342,8 @@ async def download_incremental(
             progress=progress,
             http_download=partial(transport.download_file, max_bytes=MAX_PATCH_BYTES),
         )
+        if on_stage is not None:
+            await on_stage("MAS 增量", "正在重建更新包")
         eligible = await script_install.run_worker(
             lambda cancelled: read_policy(
                 patch, current_version, target_version, size, digest, arch, channel

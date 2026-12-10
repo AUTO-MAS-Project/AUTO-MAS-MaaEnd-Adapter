@@ -15,6 +15,7 @@ import os
 import shutil
 import threading
 import zipfile
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,7 @@ from .package_download import (
 from .pipeline_migration import refresh_merged_pipelines
 
 DownloadProgress = transport.DownloadProgress
+UpdateStageProgress = Callable[[str, str, str], Awaitable[None]]
 request_mirror_resource = transport.request_mirror_resource
 
 REPOSITORY = "MaaEnd/MaaEnd"
@@ -284,7 +286,11 @@ async def check_update(root: Path, config: MaaEndConfig) -> UpdateDownload | str
 
 
 async def prepare_update(
-    root: Path, config: MaaEndConfig, *, progress: DownloadProgress | None = None
+    root: Path,
+    config: MaaEndConfig,
+    *,
+    progress: DownloadProgress | None = None,
+    on_stage: UpdateStageProgress | None = None,
 ) -> PreparedUpdate | str:
     """检查专项发行版本并准备更新包，完成下载与校验后返回安装材料，无需更新时返回检查结论。"""
     candidate = await check_update(root, config)
@@ -310,6 +316,13 @@ async def prepare_update(
     destination = Path(tempfile.mkdtemp(dir=cache, prefix="download-")) / name
     try:
         incremental = config.Update.PackageMode == "incremental"
+        incremental_kwargs: dict[str, object] = {}
+        if on_stage is not None:
+
+            async def incremental_stage(method: str, status: str) -> None:
+                await on_stage(method, status, name)
+
+            incremental_kwargs["on_stage"] = incremental_stage
         rebuilt = incremental and await download_incremental(
             root,
             destination,
@@ -323,6 +336,7 @@ async def prepare_update(
             official_url=url,
             guard_speed=bool(cdk),
             progress=progress,
+            **incremental_kwargs,
         )
         if not rebuilt:
             if cdk:
@@ -352,6 +366,14 @@ async def prepare_update(
                 ):
                     raise ValueError("Mirror 酱下载地址无效")
                 source = "MirrorChyan"
+            if on_stage is not None:
+                await on_stage(
+                    "httpx"
+                    if downloader == "builtin" or source == "MirrorChyan"
+                    else "FluxDown",
+                    "下载中",
+                    name,
+                )
             await download_file(
                 url,
                 destination,
@@ -489,6 +511,7 @@ async def update_before_run(
     config: MaaEndConfig,
     *,
     progress: DownloadProgress | None = None,
+    on_stage: UpdateStageProgress | None = None,
     recovery_identity: bytes | None = None,
 ) -> str:
     """手动与无预取路径仍在安装锁下完整等待更新。"""
@@ -503,7 +526,10 @@ async def update_before_run(
             raise script_install.InstallUnsafeError(
                 "MaaEnd 已由外部安装器修复，请重新检查，不再沿用旧请求"
             )
-    candidate = await prepare_update(root, config, progress=progress)
+    prepare_kwargs: dict[str, object] = {"progress": progress}
+    if on_stage is not None:
+        prepare_kwargs["on_stage"] = on_stage
+    candidate = await prepare_update(root, config, **prepare_kwargs)
     try:
         if recovery_identity is not None:
             verify_repair_identity(root, recovery_identity)
@@ -515,6 +541,8 @@ async def update_before_run(
                 raise script_install.InstallUnsafeError(
                     "MaaEnd 安装在下载期间已变化，请重新检查"
                 )
+        if on_stage is not None and not isinstance(candidate, str):
+            await on_stage("", "正在校验并安装", candidate.destination.name)
         return await apply_update(root, candidate)
     finally:
         discard_update(candidate)
