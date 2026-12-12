@@ -272,13 +272,15 @@ def runtime(monkeypatch, installation):
     )
 
 
-@pytest.mark.parametrize("scope", ["global", "user", "disabled"])
+@pytest.mark.parametrize(
+    "scope", ["global", "disabled", "matrix_only", "global_matrix", "pulls"]
+)
 async def test_ordinary_run_sends_statistics_to_subscribed_serverchan(
     installation, runtime, monkeypatch, scope
 ):
     setting = GlobalConfig.build(
         Notify={
-            "IfSendStatistic": scope == "global",
+            "IfSendStatistic": scope in ("global", "global_matrix"),
             "IfServerChan": True,
             "ServerChanKey": "global-test-key",
             "SendTaskResultTime": "不推送",
@@ -293,7 +295,8 @@ async def test_ordinary_run_sends_statistics_to_subscribed_serverchan(
                 "Info": {"IfQuickConfig": False},
                 "Notify": {
                     "Enabled": True,
-                    "IfSendStatistic": scope == "user",
+                    "IfSendStatistic": scope
+                    in ("matrix_only", "global_matrix", "pulls"),
                     "IfServerChan": True,
                     "ServerChanKey": "user-test-key",
                     "IfSendInventory": False,
@@ -302,26 +305,52 @@ async def test_ordinary_run_sends_statistics_to_subscribed_serverchan(
         ],
     )
     _write_queue(installation, runner, ("SeizeDeliveryJobs",))
+    lines = ["任务开始: SeizeDeliveryJobs\n"]
+    if scope in ("matrix_only", "global_matrix", "pulls"):
+        lines.extend(
+            [
+                "OCR到技能: 测试技能\n",
+                "匹配到武器: 测试武器\n",
+                "筛选完成！确认锁定物品: 1\n",
+            ]
+        )
+    if scope == "pulls":
+        lines.extend(
+            [
+                "资源折算: 10 抽\n",
+                "可留到下版本的券: 2 抽\n",
+                "下版本商店: 1 抽\n",
+                "下版本签到: 3 抽\n",
+                "当前池可用: 12 抽\n",
+                "下版本池子总计: 16 抽\n",
+            ]
+        )
+    lines.append("任务完成: SeizeDeliveryJobs\n")
     sent = []
 
     async def post(_client, url, *, json, headers):
         sent.append((url, json))
         return httpx.Response(200, json={"code": 0})
 
+    async def finish_delivery(worker, offsets):
+        await worker.check_log(lines, datetime.now().astimezone(), if_stream_end=True)
+
+    monkeypatch.setattr(auto_proxy.AutoProxyTask, "_wait_maaend_stage", finish_delivery)
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     await asyncio.wait_for(runner.run(), timeout=5)
 
     assert runner.script_info.user_list[0].status == "完成"
-    if scope == "disabled":
-        assert sent == []
-    else:
-        assert len(sent) == 1
-        ((url, payload),) = sent
-        assert url == f"https://sctapi.ftqq.com/{scope}-test-key.send"
+    expected = []
+    if scope in ("global", "global_matrix", "pulls"):
+        expected.append("https://sctapi.ftqq.com/global-test-key.send")
+    if scope == "pulls":
+        expected.append("https://sctapi.ftqq.com/user-test-key.send")
+    assert sorted(url for url, _ in sent) == expected
+    for _, payload in sent:
         assert payload["title"].endswith("的自动代理统计报告")
         assert "代理任务全部完成" in payload["desp"]
-        assert "抽数统计" not in payload["desp"]
-        assert "基质统计" not in payload["desp"]
+        assert ("抽数统计" in payload["desp"]) == (scope == "pulls")
+        assert ("测试武器" in payload["desp"]) == (scope == "global_matrix")
 
 
 @pytest.fixture
