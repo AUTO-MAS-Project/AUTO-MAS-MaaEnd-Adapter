@@ -32,6 +32,7 @@ from auto_mas_core.host.utils import process as _host_process
 from packaging.version import Version
 
 from ..config import MaaEndConfig
+from .install_checks import check_cancel, reject_link
 from .package_download import (
     download_incremental,
     remember_package,
@@ -555,21 +556,21 @@ def discard_obsolete_mxu_packages(
     调用方必须持安装锁，且只能在安装校验后、MXU 启动前调用。
     """
     assert_idle(root)
-    script_install._check_cancel(cancelled)
+    check_cancel(cancelled)
     installed_version, _ = read_install(root)
     cache = root / "cache"
     if not cache.exists() and not cache.is_symlink():
         return ()
     # is_symlink 不覆盖 Windows junction；拒绝所有重解析点。
-    script_install._reject_link(root)
-    script_install._reject_link(cache)
+    reject_link(root)
+    reject_link(cache)
     if not cache.is_dir():
         return ()
 
     removed: list[str] = []
     for archive_path in cache.iterdir():
-        script_install._check_cancel(cancelled)
-        script_install._reject_link(archive_path)
+        check_cancel(cancelled)
+        reject_link(archive_path)
         if not archive_path.resolve().is_relative_to(root.resolve()):
             raise script_install.InstallUnsafeError(
                 "MXU 缓存文件指向安装目录之外，不能自动清理"
@@ -598,7 +599,7 @@ def discard_obsolete_mxu_packages(
         if package_version > installed_version:
             continue
 
-        script_install._check_cancel(cancelled)
+        check_cancel(cancelled)
         try:
             archive_path.unlink()
         except OSError as error:

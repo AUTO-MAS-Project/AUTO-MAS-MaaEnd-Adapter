@@ -22,10 +22,11 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from datetime import datetime, tzinfo
 from typing import Annotated, Any, ClassVar, Literal
 from uuid import UUID
 
-from auto_mas_core import UiVisibility, UserEntry, ui_visibility
+from auto_mas_core import AccountGameBinding, UiVisibility, UserEntry, ui, ui_visibility
 from auto_mas_core.host.config import (
     ConfigCollection,
     ConfigGroup,
@@ -46,22 +47,115 @@ from auto_mas_core.host.models_config_shared import (
     AccountRunFields,
     AccountRunStatusFields,
     AccountScriptHookFields,
-    _normalize_maaend_sanity_task_type,
-    _tag_last_status,
-    _tag_notes,
-    _tag_proxy,
-    _tag_remained_days,
     migrate_maaend_sanity_tasks,
     normalize_maaend_plan_key,
 )
+from auto_mas_core.host.utils import UTC4
 from auto_mas_core.host.utils import constants as _utils_constants
 from pydantic import Field, PrivateAttr
 
 from ..resource_loader import CLOUD_WEB_CONTROLLER
 from .plan import MaaEndPlanConfig
 
+_LEGACY_SANITY_TASK_TYPES = (
+    "OperatorProgression",
+    "WeaponProgression",
+    "CrisisDrills",
+    "Essence",
+)
+_LEGACY_ESSENCE_MENUS = ("Random", "Location", "Target")
+
+
+# 旧配置转换归本专项维护，不调用宿主私有迁移函数。
+def _normalize_maaend_sanity_task_type(task_data: object) -> None:
+    """将旧版 MaaEnd 理智任务配置迁移到当前结构"""
+
+    if not isinstance(task_data, dict):
+        return
+
+    sanity_task_type = task_data.get("SanityTaskType")
+    if sanity_task_type == "ProtocolSpace":
+        protocol_space_tab = task_data.get("ProtocolSpaceTab")
+        if protocol_space_tab in _LEGACY_SANITY_TASK_TYPES[:-1]:
+            task_data["SanityTaskType"] = protocol_space_tab
+
+    if task_data.get("SanityTaskType") not in _LEGACY_SANITY_TASK_TYPES:
+        return
+
+    # 2.28+ 将基质模式拆为 AutoEssenceMenu；旧用户配置只有地点字段。
+    menu = task_data.get("AutoEssenceMenu")
+    if menu not in _LEGACY_ESSENCE_MENUS:
+        target_weapons = task_data.get("AutoEssenceTargetWeapons")
+        if isinstance(target_weapons, list) and target_weapons:
+            task_data["AutoEssenceMenu"] = "Target"
+        elif isinstance(task_data.get("AutoEssenceSpecifiedLocation"), str):
+            task_data["AutoEssenceMenu"] = "Location"
+
+
+# 专项自行生成账号标签，不依赖宿主私有展示函数。
+def _tag_last_status(status: object) -> str:
+    """「上次」标签文案。存储值的默认是「未知」，但从没跑过的用户显示「未知」很怪，
+    页面上写成「未运行」；其余状态（成功 / 失败 / 运行中）原样。"""
+
+    text = str(status or "").strip()
+    return "未运行" if text in ("", "未知") else text
+
+
+def _tag_notes(config: Any) -> dict:
+    """备注标签。"""
+    notes = config.Info.Notes
+    return {
+        "text": (f"备注：{notes}" if len(notes) <= 20 else f"备注：{notes[:20]}..."),
+        "color": "default",
+    }
+
+
+def _tag_proxy(config: Any, label: str = "日常", tz: tzinfo = UTC4) -> dict:
+    """上次代理标签（默认使用东4区时间，tz 为游戏日时区），label 区分日常/任务文案。"""
+    if (
+        config.Data.LastProxyDate.astimezone(tz).date() == datetime.now(tz=tz).date()
+        and config.Data.ProxyTimes > 0
+    ):
+        return {"text": f"{label}：已代理{config.Data.ProxyTimes}次", "color": "green"}
+    return {"text": f"{label}：未代理", "color": "orange"}
+
+
+def _tag_remained_days(config: Any) -> dict:
+    """剩余天数标签。"""
+    remained_day = config.Info.RemainedDay
+    if remained_day == -1:
+        tag_color = "default"
+    elif remained_day == 0:
+        tag_color = "red"
+    elif remained_day <= 3:
+        tag_color = "orange"
+    elif remained_day <= 7:
+        tag_color = "yellow"
+    elif remained_day <= 30:
+        tag_color = "blue"
+    else:
+        tag_color = "green"
+    return {
+        "text": (
+            f"剩余天数：{remained_day}天" if remained_day >= 0 else "剩余天数：无期限"
+        ),
+        "color": tag_color,
+    }
+
 
 class MaaEndUserConfig(UserEntry):
+    game: Annotated[
+        AccountGameBinding, ui(visibility=lambda entry: entry._game_visibility())
+    ] = Field(default_factory=AccountGameBinding)
+
+    def _game_visibility(self) -> UiVisibility:
+        script = self.parent.parent if self.parent is not None else None
+        return (
+            UiVisibility.HIDE
+            if script is not None and script.Game.ControllerType == CLOUD_WEB_CONTROLLER
+            else UiVisibility.SHOW
+        )
+
     related_config: ClassVar = {}
 
     @ui_visibility("action.edit_native")

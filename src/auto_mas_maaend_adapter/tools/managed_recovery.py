@@ -12,6 +12,7 @@ from auto_mas_core.host.core_script_update_recovery import InstallInspection
 from auto_mas_core.host.services import script_install
 
 from . import script_update
+from .install_checks import check_cancel, reject_link
 
 _MAX_TRANSACTION_BYTES = 128 * 1024 * 1024
 
@@ -26,21 +27,21 @@ def discard_uncommitted_staging(
     directory = script_install.workspace(root)
     if not directory.exists() and not directory.is_symlink():
         return False
-    script_install._reject_link(directory)
+    reject_link(directory)
     journal = directory / "transaction.json"
     previous = directory / "previous"
     ready = directory / "ready"
     package = directory / "package"
     for path in (journal, previous, ready, package):
         if path.exists() or path.is_symlink():
-            script_install._reject_link(path)
+            reject_link(path)
     if journal.exists() or previous.exists() or not ready.exists():
         return False
     if not ready.is_dir():
         raise script_install.InstallUnsafeError("MaaEnd 暂存目录类型异常")
-    script_install._check_cancel(cancelled)
+    check_cancel(cancelled)
     script_update.assert_idle(root)
-    script_install._reject_link(root)
+    reject_link(root)
     # 优先核验健康旧版；损坏本体或旧收据失效时只能在已授权的
     # AutoProxy 托管修复路径里凭 MAS 自有可信身份清理未提交暂存。
     # 清理不代表安装已健康；manager 后续仍须调用公共入口重装并验证。
@@ -60,18 +61,18 @@ def discard_uncommitted_staging(
             ) from error
         snapshot = identity.read_bytes()
         script_update.verify_repair_identity(root, snapshot)
-        script_install._check_cancel(cancelled)
+        check_cancel(cancelled)
     # 删暂存前再检查一次：确认没有任何外部写入开始目录切换。
-    script_install._check_cancel(cancelled)
+    check_cancel(cancelled)
     script_update.assert_idle(root)
     if journal.exists() or previous.exists():
         raise script_install.InstallUnsafeError("MaaEnd 事务状态已变化，保留暂存")
     for path in (ready, package):
         if path.exists() or path.is_symlink():
-            script_install._reject_link(path)
+            reject_link(path)
             if not path.is_dir():
                 raise script_install.InstallUnsafeError("MaaEnd 更新暂存类型异常")
-            script_install._check_cancel(cancelled)
+            check_cancel(cancelled)
             shutil.rmtree(path)
     return True
 

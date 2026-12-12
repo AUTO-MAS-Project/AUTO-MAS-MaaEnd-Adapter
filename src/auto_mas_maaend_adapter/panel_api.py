@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from auto_mas_core import Config, Plugin
+from auto_mas_core import Config, Plugin, TaskMode
 from auto_mas_core.host.core import GameManager, TaskManager
 from auto_mas_core.host.task_client import client_executable_path, client_launcher_path
 from auto_mas_core.host.utils import MAAEND_INVENTORY_TARGET_DEFAULTS
@@ -173,7 +173,16 @@ async def start_update(script: ScriptPanel, service: MaaEndService):
     if script.is_locked:
         raise HTTPException(409, "托管正在运行")
     try:
-        task_id = await TaskManager.start_maintenance(str(script.uid))
+        task_id = await TaskManager.start(
+            TaskMode.SCRIPT_CONFIG,
+            {
+                0: {
+                    "uid": str(script.uid),
+                    "children": {0: {"uid": "default"}},
+                    "params": {"operation": "update_game"},
+                }
+            },
+        )
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(409, str(exc)) from exc
     service.panel_updates[script.uid] = task_id

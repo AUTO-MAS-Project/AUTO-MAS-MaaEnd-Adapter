@@ -42,7 +42,6 @@ from auto_mas_core.adapters.script import (
 from auto_mas_core.devices.task import game_device_id
 from auto_mas_core.host.core import Config, Notify, Publisher
 from auto_mas_core.host.core_history import aggregate_data
-from auto_mas_core.host.core_ws import protocol
 from auto_mas_core.host.models_emulator import DeviceInfo
 from auto_mas_core.host.models_notification import LocalNotice
 from auto_mas_core.host.models_schema import (
@@ -508,9 +507,9 @@ class AutoProxyTask(AutoProxyWorker):
     （调度器/基类）负责，本类不自建超时包装。
     """
 
-    def __init__(self, expander, user, config):
+    def __init__(self, expander, user, config, *, device=None):
         """绑定展开器、账号运行节点、已锁配置与设备借用面，初始化本轮运行状态。"""
-        super().__init__(expander, user, config)
+        super().__init__(expander, user, config, device=device)
 
         self.script_config = expander.script_config
         self.history = expander.history
@@ -897,12 +896,18 @@ class AutoProxyTask(AutoProxyWorker):
             if mode == "MaaEnd":
                 logger.info("启动方式为「MaaEnd 启动」")
                 # 手选路径与上游启动入口共用；未指定时保留 MaaEnd 原生定位方式。
-                if client_launcher_path(self.script_config):
+                if client_launcher_path(self.cur_user_config, device=self.device):
                     launcher_path = self._launcher_path()
                 else:
                     launcher_path = await asyncio.to_thread(
                         _service_endfield_launcher.discover_launcher_exe,
-                        Path(str(client_executable_path(self.script_config))),
+                        Path(
+                            str(
+                                client_executable_path(
+                                    self.cur_user_config, device=self.device
+                                )
+                            )
+                        ),
                     )
                 if launcher_path is not None:
                     self.launcher_runtime_path = launcher_path.resolve()
@@ -937,8 +942,13 @@ class AutoProxyTask(AutoProxyWorker):
     def _launcher_path(self) -> Path | None:
         """自动与手动路径共用服务层校验；失效的手动路径明确报错。"""
         return _service_endfield_launcher.resolve_launcher_exe(
-            Path(str(client_executable_path(self.script_config) or "")),
-            str(client_launcher_path(self.script_config) or ""),
+            Path(
+                str(
+                    client_executable_path(self.cur_user_config, device=self.device)
+                    or ""
+                )
+            ),
+            str(client_launcher_path(self.cur_user_config, device=self.device) or ""),
         )
 
     def _launcher_path_text(self) -> str:
@@ -954,7 +964,7 @@ class AutoProxyTask(AutoProxyWorker):
             launcher_path = None
         if launcher_path is not None:
             return str(launcher_path)
-        return str(client_launcher_path(self.script_config) or "")
+        return str(client_launcher_path(self.cur_user_config, device=self.device) or "")
 
     async def _apply_launcher_game_settings(
         self, *, preserve_running_game: bool = False
@@ -1118,7 +1128,9 @@ class AutoProxyTask(AutoProxyWorker):
         return bool(win32gui.FindWindow("UnityWndClass", "Endfield"))
 
     async def _game_window_in_session(self) -> bool:
-        if executable := client_executable_path(self.script_config):
+        if executable := client_executable_path(
+            self.cur_user_config, device=self.device
+        ):
             return await has_process_window(_MAAEND_CLIENT_PROCESS, exe=str(executable))
         if not await has_process_window(_MAAEND_CLIENT_PROCESS):
             return False
@@ -1136,7 +1148,9 @@ class AutoProxyTask(AutoProxyWorker):
             return
         # 进程残留但窗口已消失（如更新重启失败）：清掉残留后重新拉起
         await self.game_process_manager.kill()
-        game_path = str(client_executable_path(self.script_config))
+        game_path = str(
+            client_executable_path(self.cur_user_config, device=self.device)
+        )
         logger.info(f"启动终末地: {game_path}")
         point(self, "start_game")
         if (desktop := current_desktop_target()) is not None:
@@ -1217,7 +1231,9 @@ class AutoProxyTask(AutoProxyWorker):
                 self.script_info, f"正在拉起终末地启动器: {launcher_path.name}"
             )
             # 手选 Games.exe 也已解析到稳定入口，始终定位终末地页。
-            client_path = client_executable_path(self.script_config)
+            client_path = client_executable_path(
+                self.cur_user_config, device=self.device
+            )
             self._launcher_started_at = time()
             await self.game_process_manager.open_launcher(
                 launcher_path,
@@ -1453,7 +1469,7 @@ class AutoProxyTask(AutoProxyWorker):
         logger.warning(message)
         await Publisher.send(
             id=self.task_info.task_id,
-            type=protocol.TASK_NOTICE,
+            type="task.notice",
             data=WSTaskNoticeData(
                 sourceScriptType="MaaEnd", level="error", message=message
             ),
@@ -1577,9 +1593,12 @@ class AutoProxyTask(AutoProxyWorker):
         if self._skipped_reason is not None:
             return
 
+        if not self._cloud_web and self.device is None:
+            raise ValueError("账号未选择游戏设备，请配置独立设备或继承托管设备")
+
         self.maaend_process_manager = ProcessManager()
         if self.emulator is None:
-            self.game_process_manager = ClientProcess()
+            self.game_process_manager = ClientProcess(device=self.device)
         self.wait_event = asyncio.Event()
         self.user_start_time = datetime.now()
         self.log_start_time = datetime.now().astimezone()
@@ -1645,7 +1664,7 @@ class AutoProxyTask(AutoProxyWorker):
         for mode in missing_task_modes:
             await Publisher.send(
                 id=self.task_info.task_id,
-                type=protocol.TASK_NOTICE,
+                type="task.notice",
                 data=WSTaskNoticeData(
                     sourceScriptType="MaaEnd",
                     level="warning",
@@ -2099,11 +2118,13 @@ class AutoProxyTask(AutoProxyWorker):
                             preserve_running_game=keep_game_for_login_retry
                         )
                     else:
-                        logger.info(f"启动模拟器: {game_device_id(self.script_config)}")
+                        logger.info(
+                            f"启动模拟器: {game_device_id(self.cur_user_config, device=self.device)}"
+                        )
                         point(self, "start_game")
                         # 设备票由 L2 持有；账号释放时不自动关闭模拟器。
                         self.emulator_info = await emulator.open(
-                            game_device_id(self.script_config),
+                            game_device_id(self.cur_user_config, device=self.device),
                             "" if cloud_adb else "com.hypergryph.endfield",
                         )
             except Exception as e:
@@ -2323,7 +2344,7 @@ class AutoProxyTask(AutoProxyWorker):
             logger.warning(f"账号: {self.cur_user_uid} - {error_message}")
             await Publisher.send(
                 id=self.task_info.task_id,
-                type=protocol.TASK_NOTICE,
+                type="task.notice",
                 data=WSTaskNoticeData(
                     sourceScriptType="MaaEnd",
                     level="error",
@@ -2336,7 +2357,7 @@ class AutoProxyTask(AutoProxyWorker):
             )
             await Publisher.send(
                 id=self.task_info.task_id,
-                type=protocol.TASK_NOTICE,
+                type="task.notice",
                 data=WSTaskNoticeData(
                     sourceScriptType="MaaEnd",
                     level="error",
@@ -2417,7 +2438,9 @@ class AutoProxyTask(AutoProxyWorker):
             try:
                 if self._launcher_started_at is None:
                     await self.game_process_manager.kill()
-                elif client_path := client_executable_path(self.script_config):
+                elif client_path := client_executable_path(
+                    self.cur_user_config, device=self.device
+                ):
                     await self.game_process_manager.stop_launcher_client(
                         client_path, self._launcher_started_at
                     )
@@ -2430,7 +2453,7 @@ class AutoProxyTask(AutoProxyWorker):
                 logger.info("中止模拟器进程")
                 await close_emulator(
                     self,
-                    index=game_device_id(self.script_config),
+                    index=game_device_id(self.cur_user_config, device=self.device),
                 )
             except Exception as e:
                 logger.opt(exception=True).warning(f"关闭模拟器失败: {e}")
@@ -2779,7 +2802,9 @@ class AutoProxyTask(AutoProxyWorker):
             read_unity_resolution,
         )
 
-        game_path = str(client_executable_path(self.script_config) or "").strip()
+        game_path = str(
+            client_executable_path(self.cur_user_config, device=self.device) or ""
+        ).strip()
         if not game_path:
             return None
         exe_path = Path(game_path)
@@ -3216,7 +3241,7 @@ class AutoProxyTask(AutoProxyWorker):
                         logger.warning(message)
                         await Publisher.send(
                             id=self.task_info.task_id,
-                            type=protocol.TASK_NOTICE,
+                            type="task.notice",
                             data=WSTaskNoticeData(
                                 sourceScriptType="MaaEnd",
                                 level="warning",
@@ -3233,7 +3258,7 @@ class AutoProxyTask(AutoProxyWorker):
                 logger.warning(warning_message)
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         sourceScriptType="MaaEnd",
                         level="warning",
@@ -3654,7 +3679,8 @@ class AutoProxyTask(AutoProxyWorker):
 
     async def _failure_window_handle(self) -> int | None:
         game_path = (
-            client_executable_path(self.script_config) or self.script_config.Game.Path
+            client_executable_path(self.cur_user_config, device=self.device)
+            or self.script_config.Game.Path
         )
         if game_path is None:
             return None
@@ -3679,7 +3705,7 @@ class AutoProxyTask(AutoProxyWorker):
         if self.emulator is None:
             if (desktop := current_desktop_target()) is not None:
                 game_path = (
-                    client_executable_path(self.script_config)
+                    client_executable_path(self.cur_user_config, device=self.device)
                     or self.script_config.Game.Path
                 )
                 if game_path is None:
@@ -3700,7 +3726,7 @@ class AutoProxyTask(AutoProxyWorker):
         else:
             if self.emulator_info is None:
                 return None
-            index = game_device_id(self.script_config)
+            index = game_device_id(self.cur_user_config, device=self.device)
             host_adb = await resolve_host_adb(self, index=index)
             if host_adb is not None:
                 from PIL import Image
@@ -4030,7 +4056,7 @@ class AutoProxyTask(AutoProxyWorker):
                 logger.opt(exception=True).warning(f"推送通知时出现异常: {e}")
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         sourceScriptType="MaaEnd",
                         level="error",
@@ -4090,7 +4116,7 @@ class AutoProxyTask(AutoProxyWorker):
         logger.opt(exception=True).warning(f"自动代理任务出现异常: {exc}")
         await Publisher.send(
             id=self.task_info.task_id,
-            type=protocol.TASK_NOTICE,
+            type="task.notice",
             data=WSTaskNoticeData(
                 sourceScriptType="MaaEnd",
                 level="error",

@@ -7,9 +7,9 @@ from pathlib import Path
 
 from auto_mas_core.host.services import script_install
 
+from .install_checks import check_cancel, reject_link
+
 InstallUnsafeError = script_install.InstallUnsafeError
-_check_cancel = script_install._check_cancel
-_reject_link = script_install._reject_link
 tree_hashes = script_install.tree_hashes
 
 
@@ -27,7 +27,7 @@ def refresh_merged_pipelines(
     """
     backup_root: Path | None = None
     for resource in package.iterdir():
-        _check_cancel(cancelled)
+        check_cancel(cancelled)
         if not resource.is_dir() or not resource.name.startswith("resource"):
             continue
         packaged_pipeline = resource / "pipeline"
@@ -36,7 +36,7 @@ def refresh_merged_pipelines(
         existing = ready / resource.name / "pipeline"
         if not existing.exists():
             continue
-        _reject_link(existing)
+        reject_link(existing)
         if not existing.is_dir():
             raise InstallUnsafeError("原 pipeline 路径不是目录，不能安全更新")
         # 没有完整旧清单时也要识别新版已废弃的文件。
@@ -51,7 +51,7 @@ def refresh_merged_pipelines(
         if backup_root is None:
             saved = directory / "retired-pipelines"
             saved.mkdir(exist_ok=True)
-            _reject_link(saved)
+            reject_link(saved)
             backup_root = Path(tempfile.mkdtemp(prefix="pipeline-", dir=saved))
             (backup_root / "README.txt").write_text(
                 "旧版 MaaEnd pipeline 已在完整包升级时迁移到此备份。"
@@ -64,5 +64,5 @@ def refresh_merged_pipelines(
         shutil.copytree(existing, saved_pipeline)
         if tree_hashes(saved_pipeline, cancelled) != previous_hashes:
             raise InstallUnsafeError("旧 pipeline 备份校验失败，已停止安装")
-        _check_cancel(cancelled)
+        check_cancel(cancelled)
         shutil.rmtree(existing)

@@ -28,29 +28,18 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from auto_mas_core import ScriptConfigWorker, TaskUserItem, UserEntry, UserExpander
+from auto_mas_core import ScriptConfigWorker, TaskUserItem, UserEntry
 from auto_mas_core.adapters.script import game_update_result, point
 from auto_mas_core.host.core import Publisher
-from auto_mas_core.host.core_ws import protocol
 from auto_mas_core.host.models_schema import WSTaskNoticeData
 from auto_mas_core.host.task_client import client_executable_path
 from auto_mas_core.host.task_proxy_helpers import push_dispatch_log
 from auto_mas_core.host.utils import get_logger
 
-from .config import MaaEndConfig
 from .resource_loader import CLOUD_WEB_CONTROLLER, load_maaend_controller_protocol
 from .tools.update import ensure_game_updated
 
 logger = get_logger("终末地客户端更新")
-
-
-class EndfieldUpdateExpander(UserExpander[MaaEndConfig]):
-    """沿用维护入口派发托管级客户端更新，由宿主建立并保护默认更新节点。"""
-
-    def build_worker(
-        self, user: TaskUserItem, config: UserEntry | None
-    ) -> ScriptConfigWorker:
-        return EndfieldUpdateWorker(expander=self, user=user, config=config)
 
 
 class EndfieldUpdateWorker(ScriptConfigWorker):
@@ -58,11 +47,13 @@ class EndfieldUpdateWorker(ScriptConfigWorker):
 
     def __init__(
         self,
-        expander: EndfieldUpdateExpander,
+        expander,
         user: TaskUserItem,
         config: UserEntry | None,
+        *,
+        device=None,
     ) -> None:
-        super().__init__(expander=expander, user=user, config=config)
+        super().__init__(expander=expander, user=user, config=config, device=device)
         self.script_config = expander.script_config
         self.game_exe: Path | None = None
 
@@ -137,7 +128,7 @@ class EndfieldUpdateWorker(ScriptConfigWorker):
         try:
             await Publisher.send(
                 id=self.task_info.task_id,
-                type=protocol.TASK_NOTICE,
+                type="task.notice",
                 # 只推原因本身；「终末地更新失败: 」这层前缀由前端词表加。
                 data=WSTaskNoticeData(
                     sourceScriptType="MaaEnd", level="error", message=str(exc)
@@ -147,4 +138,4 @@ class EndfieldUpdateWorker(ScriptConfigWorker):
             logger.opt(exception=True).warning("无法发送终末地手动更新失败提示")
 
 
-__all__ = ["EndfieldUpdateExpander"]
+__all__ = ["EndfieldUpdateWorker"]

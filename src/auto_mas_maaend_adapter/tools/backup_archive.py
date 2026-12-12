@@ -333,9 +333,7 @@ def collect_mas_files(
     if mas_dir.is_dir():
         files.update(_utils_config_archive.dir_files(mas_dir))
     if overlay:
-        files[_utils_config_archive.OVERLAY_SIDECAR_NAME] = json.dumps(
-            overlay, ensure_ascii=False, indent=2
-        )
+        files["_mas_overlay.json"] = json.dumps(overlay, ensure_ascii=False, indent=2)
     return files
 
 
@@ -416,9 +414,7 @@ def restore_mas_backup(
     managed = [
         rel
         for rel in _utils_config_archive.dir_files(backup_dir)
-        if rel
-        not in _utils_config_archive.META_FILE_NAMES
-        | {_utils_config_archive.OVERLAY_SIDECAR_NAME}
+        if rel not in _utils_config_archive.META_FILE_NAMES | {"_mas_overlay.json"}
     ]
     if managed:
         _utils_config_archive.restore_dir(
@@ -426,9 +422,7 @@ def restore_mas_backup(
         )
         restored_overlay = read_overlay_sidecar(mas_dir)
         if restored_overlay is not None:
-            (mas_dir / _utils_config_archive.OVERLAY_SIDECAR_NAME).unlink(
-                missing_ok=True
-            )
+            (mas_dir / "_mas_overlay.json").unlink(missing_ok=True)
     else:
         restored_overlay = read_overlay_sidecar(backup_dir)
     logger.info(f"账号 {user_id} 的 MAS 配置已恢复备份 {ts}")

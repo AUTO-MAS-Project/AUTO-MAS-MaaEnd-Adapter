@@ -10,10 +10,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from app.core import History, MaaFWManager
+from app.config import ConfigCollection, config_manager
+from app.core import History
+from app.models.config.game import TRIGGER_TICKET, GameDeviceEntry, GameEntry
 from app.models.emulator import DeviceInfo, DeviceStatus
 from app.models.game_maintenance import MaintenanceWindow
 from app.models.task import TaskItem, TaskMode, TaskScriptItem, TaskUserItem
+from app.plugin.base.emulator import EmulatorControl
+from app.plugin.base.game import DeviceHandle, GameControl
 from app.services import script_install
 from app.task.history_core import TaskHistorySession
 from app.utils import MAAEND_TASKS, UTC4
@@ -21,6 +25,7 @@ from app.utils.common.io import (
     commit_native_config_snapshot,
     mark_native_config_injected,
 )
+from pydantic import Field
 
 from auto_mas_maaend_adapter import auto_proxy, expander
 from auto_mas_maaend_adapter.config import MaaEndConfig, MaaEndUserConfig
@@ -29,6 +34,14 @@ from auto_mas_maaend_adapter.tools.cloud_web_log import CloudWebLoginLog
 
 TASK_NAMES = ("SeizeDeliveryJobs", "AutoEssence", "ProtocolSpace", "CloseGamePC")
 _WAIT_MAAEND_STAGE = auto_proxy.AutoProxyTask._wait_maaend_stage
+
+
+class BoundaryGame(GameEntry):
+    class Info(GameEntry.Info):
+        path: Path | None = None
+        launch_path: Path | None = None
+
+    info: Info = Field(default_factory=Info)
 
 
 def _write_json(path, data):
@@ -101,9 +114,20 @@ def installation(tmp_path_factory):
 async def _build_task(
     root, accounts, *, controller="Win32-Front", close=False, takeover=False
 ):
+    games = ConfigCollection.build([BoundaryGame])
+    config_manager._collections["games"] = games
+    await games.activate()
+    game_uid = games.add(
+        BoundaryGame, payload={"info": {"path": str(root / "Endfield.exe")}}
+    )
+    await games.commit()
+    game = games[game_uid]
+    device_uid = game.devices.add(GameDeviceEntry)
+    await game.devices.commit()
     config = MaaEndConfig.build(
         payload={
             "Info": {"Name": "测试托管", "Path": str(root)},
+            "game": {"game_id": str(game_uid), "device_id": str(device_uid)},
             "Game": {
                 "ControllerType": controller,
                 "LaunchMode": "MaaEnd",
@@ -124,14 +148,24 @@ async def _build_task(
     await task.scripts.commit()
     script = task.scripts[script_id]
     for i, payload in enumerate(accounts):
-        uid = config.users.add(MaaEndUserConfig, payload=payload)
+        uid = config.users.add(
+            MaaEndUserConfig, payload={**payload, "game": {"game_id": "@parent"}}
+        )
         script.users.add(
             TaskUserItem,
             payload={"info": {"user_id": str(uid), "name": f"账号 {i + 1}"}},
         )
     await config.users.commit()
     await script.users.commit()
-    runner = expander.MaaEndExpander(script, config)
+    control = Mock(spec=GameControl)
+    control.config = game
+    handle = (
+        None
+        if controller == "CloudWeb"
+        else DeviceHandle(control=control, ticket=TRIGGER_TICKET, device_uid=device_uid)
+    )
+    runner = expander.MaaEndExpander(script, config, device=handle)
+    runner._test_game = game
     runner.history = TaskHistorySession(task)
     return runner
 
@@ -197,7 +231,9 @@ def runtime(monkeypatch, installation):
         auto_proxy.AutoProxyTask, "_capture_failure_shot", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(
-        auto_proxy, "ClientProcess", lambda: SimpleNamespace(kill=close_game)
+        auto_proxy,
+        "ClientProcess",
+        lambda *, device=None: SimpleNamespace(kill=close_game),
     )
     monkeypatch.setattr(
         auto_proxy.process, "kill_process", AsyncMock(return_value=True)
@@ -219,7 +255,9 @@ def runtime(monkeypatch, installation):
     monkeypatch.setattr(auto_proxy.asyncio, "sleep", fast_sleep)
 
     async def launch(*args, **kwargs):
-        settings = json.loads((installation / "config/mxu-MaaEnd.json").read_text())
+        settings = json.loads(
+            (installation / "config/mxu-MaaEnd.json").read_text(encoding="utf-8")
+        )
         launch_configs.append(settings)
         instance = settings["instances"][0]
         launches.append([task for task in instance["tasks"] if task["enabled"]])
@@ -352,7 +390,6 @@ async def test_cloud_web_uses_a_bound_window_and_keeps_or_closes_its_shell(
     native_before = native_path.read_bytes()
     queue_before = queue_path.read_bytes()
     emulator = _bound_emulator(runner, monkeypatch)
-    old_game_session = runner.game_session
     read_client = Mock(side_effect=AssertionError("CloudWeb 不读取本地客户端路径"))
     monkeypatch.setattr(expander, "client_executable_path", read_client)
 
@@ -360,7 +397,6 @@ async def test_cloud_web_uses_a_bound_window_and_keeps_or_closes_its_shell(
 
     runtime.start_game.assert_not_awaited()
     runtime.close_game.assert_not_awaited()
-    old_game_session.select.assert_not_awaited()
     emulator.open.assert_not_awaited()
     reader = MaaEndResourceLoader.get_loaded(root)
     assert reader.get_options()["cloudWebTasks"] == ["AutoEssence"]
@@ -657,22 +693,29 @@ async def test_stage_queue_keeps_each_task_independent(
 
 
 def _bound_emulator(runner, monkeypatch):
+    from auto_mas_core.host import core
+
     device = DeviceInfo("测试设备", DeviceStatus.ONLINE, "127.0.0.1:5555")
     emulator = SimpleNamespace(open=AsyncMock(return_value=device), close=AsyncMock())
-    runner.game_session = SimpleNamespace(
-        control=object(),
-        emulator=emulator,
-        select=AsyncMock(),
-        release_account=AsyncMock(),
-        cleanup_failed=False,
+    if runner._cloud_web:
+        return emulator
+    control = Mock(spec=EmulatorControl)
+    control.config = runner._test_game
+    control.open = emulator.open
+    control.close = emulator.close
+    control.device_info = AsyncMock(return_value=device)
+    control.resolve_device = Mock(return_value=SimpleNamespace(emulator_type="general"))
+    runner.device = DeviceHandle(
+        control=control,
+        ticket=TRIGGER_TICKET,
+        device_uid=next(iter(runner._test_game.devices.keys())),
     )
-    monkeypatch.setattr(expander, "game_target_id", lambda _: "emulator")
-    monkeypatch.setattr(expander, "game_device_id", lambda _: "device")
-    monkeypatch.setattr(auto_proxy, "game_device_id", lambda _: "device")
     monkeypatch.setattr(
-        MaaFWManager,
-        "convert_adb",
-        AsyncMock(return_value=SimpleNamespace(name=device.title)),
+        core,
+        "MaaFWManager",
+        SimpleNamespace(
+            convert_adb=AsyncMock(return_value=SimpleNamespace(name=device.title))
+        ),
     )
     return emulator
 
@@ -719,7 +762,9 @@ async def test_emulator_uses_bound_device_and_keeps_it_running(
 
     await asyncio.wait_for(runner.run(), timeout=5)
 
-    emulator.open.assert_awaited_once_with("device", package)
+    emulator.open.assert_awaited_once_with(
+        runner.device.device_uid, package or None, ticket=runner.device.ticket
+    )
     assert runtime.attached_devices == [{"adbDeviceName": "测试设备"}]
     assert [[task["taskName"] for task in queue] for queue in runtime.launches] == [
         tasks

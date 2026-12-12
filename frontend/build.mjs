@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import vue from '@vitejs/plugin-vue'
 import { build } from 'vite'
 
@@ -59,4 +59,11 @@ for (const { name, entry } of entries) {
       },
     },
   })
+  // 构建后的完整样式归属插件根节点，覆盖 Vue scoped 与公共面板样式。
+  const stylesheet = resolve(outDir, `${name}.css`)
+  const css = readFileSync(stylesheet, 'utf8')
+  writeFileSync(
+    stylesheet,
+    `@scope (.mas-plugin-root[data-plugin-id="maaend_adapter"]) {\n${css}\n}\n`
+  )
 }

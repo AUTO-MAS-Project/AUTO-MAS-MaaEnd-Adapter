@@ -14,9 +14,7 @@
 #   Contact: DLmaster_361@163.com
 """MaaEnd 托管级展开器：在 L2 已锁的托管配置里准备安装与原生配置，逐账号派发执行器。
 
-TODO(插件化)：手动「检查更新」（旧 execution_mode == "Update" 分支、EndfieldUpdateTask）
-在插件 L3 不再可达——宿主 TaskManager.start_maintenance 只走旧 manager 维护链，插件挂载时
-没有对应入口，因此本模块不再派发该任务。待宿主提供标准维护任务入口后接回。
+手动客户端更新使用普通脚本配置任务，专项参数选择本插件内部执行器。
 """
 
 import asyncio
@@ -41,7 +39,6 @@ from auto_mas_core.host.core_script_update import (
     auto_recover_script_install,
     run_script_update,
 )
-from auto_mas_core.host.core_ws import protocol
 from auto_mas_core.host.models_notification_report import (
     TaskResultReport,
     UserReportText,
@@ -65,7 +62,6 @@ from auto_mas_core.host.utils import io as _utils_io
 from auto_mas_core.host.utils_common_fluxdown_cli import FluxdownCancelUnconfirmed
 
 from . import notifications as _format_maaend
-from .auto_proxy import AutoProxyTask
 from .config import MaaEndConfig, MaaEndUserConfig
 from .config_session import ScriptConfigTask, ScriptViewTask, maaend_config_base
 from .resource_loader import (
@@ -96,8 +92,6 @@ _SUPPORTED_MODES = (
 class MaaEndExpander(UserExpander[MaaEndConfig]):
     """MaaEnd 控制器"""
 
-    # 全部账号因维护跳过时不占用游戏，也不进入安装恢复、更新或配置备份。
-    defer_game_session = True
     maintenance_message = "终末地正在维护"
 
     def maintenance_game(self, user_config: MaaEndUserConfig) -> str | None:
@@ -109,9 +103,9 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             return "endfield"
         return None
 
-    def __init__(self, script, config):
+    def __init__(self, script, config, *, device=None):
         """绑定 L3 上下文并初始化安装访问、原生配置快照、更新准备与报告汇总状态。"""
-        super().__init__(script, config)
+        super().__init__(script, config, device=device)
         self.user_config: ConfigCollection[MaaEndUserConfig] = config.users
 
         self.controller_protocol = ""
@@ -182,6 +176,9 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
 
     async def main_task(self) -> None:
         """全部可用账号在维护期时，直接记跳过并保留安装和设备现场。"""
+        if self._manual_update:
+            await super().main_task()
+            return
         if (
             self.task_info.mode == TaskMode.AUTO_PROXY
             and await self._skip_all_in_maintenance()
@@ -192,6 +189,13 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
                 await super().main_task()
             return
         await super().main_task()
+
+    @property
+    def _manual_update(self) -> bool:
+        return (
+            self.task_info.mode == TaskMode.SCRIPT_CONFIG
+            and self.context.params.get("operation") == "update_game"
+        )
 
     @property
     def _cloud_web(self) -> bool:
@@ -234,6 +238,8 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
 
     async def check(self) -> str | None:
         """恢复旧安装与原生配置，再校验程序和游戏／模拟器配置。"""
+        if self._manual_update:
+            return None
         mode = self.task_info.mode
         if mode not in _SUPPORTED_MODES:
             return "不支持的任务模式, 请检查任务配置！"
@@ -289,12 +295,12 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             if len(runnable_users) > 1:
                 return "云终末地网页端使用壳窗口当前登录的账号，请只选择一个账号运行"
 
-        if self.controller_protocol == "Adb" and (
-            game_target_id(script_config) == "-"
-            or game_device_id(script_config) in ["", "-"]
-        ):
-            return "未完成模拟器配置, 请检查托管配置中的模拟器设置！"
-        local_client = self.controller_protocol == "Win32" and not self._cloud_web
+        local_client = (
+            self.controller_protocol == "Win32"
+            and not self._cloud_web
+            and mode == TaskMode.AUTO_PROXY
+            and self.device is not None
+        )
         if local_client and (
             not client_executable_path(script_config)
             or not client_executable_path(script_config).exists()
@@ -357,12 +363,9 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         return None
 
     async def prepare(self) -> None:
-        """选定游戏会话，快照归档原生配置，再接管终末地客户端更新。"""
-        if self._cloud_web:
-            # 此层借用宿主的设备会话。云网页的配置和账号都直接使用 MaaEnd 的壳。
-            self.game_session = None
-        else:
-            await self.select_game_session()
+        """快照归档原生配置，再接管终末地客户端更新。"""
+        if self._manual_update:
+            return
 
         # 与旧实现一致：开始时间在检查通过、进入准备阶段时取，不把等锁与检查算进去。
         self.begin_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -535,7 +538,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             with suppress(Exception):
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         sourceScriptType="MaaEnd", level="warning", message=result
                     ),
@@ -637,14 +640,20 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             return result.message
         return None
 
-    def build_worker(self, user, config):
+    def build_worker(self, user, config, *, device=None):
         """按任务模式构造 L4：自动代理 / 脚本配置 / 只读查看会话。"""
+        from .auto_proxy import AutoProxyTask
+
+        if self._manual_update:
+            from .manual_update import EndfieldUpdateWorker
+
+            return EndfieldUpdateWorker(self, user, config, device=None)
         worker = {
             TaskMode.AUTO_PROXY: AutoProxyTask,
             TaskMode.SCRIPT_CONFIG: ScriptConfigTask,
             TaskMode.SCRIPT_VIEW: ScriptViewTask,
         }[self.task_info.mode]
-        return worker(self, user, config)
+        return worker(self, user, config, device=device)
 
     async def spawn(self, child) -> None:
         """派发单账号执行器：维护状态先判，跑完再还原安装目录的原生配置。"""
@@ -733,7 +742,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         logger.info(line)
         await Publisher.send(
             id=self.task_info.task_id,
-            type=protocol.TASK_NOTICE,
+            type="task.notice",
             data=WSTaskNoticeData(
                 sourceScriptType="MaaEnd", level="info", message=line
             ),
@@ -853,7 +862,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             with suppress(Exception):
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         sourceScriptType="MaaEnd",
                         level="error",
@@ -875,7 +884,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         with suppress(Exception):
             await Publisher.send(
                 id=self.task_info.task_id,
-                type=protocol.TASK_NOTICE,
+                type="task.notice",
                 data=WSTaskNoticeData(
                     sourceScriptType="MaaEnd",
                     level="error",

@@ -104,11 +104,22 @@ async def test_collection_signal_preloads_before_reading_options(
         await manager.unregister_group(group)
 
 
-def test_invalid_launcher_is_rejected_when_validating_a_patch(tmp_path):
-    exe = tmp_path / "Other.exe"
+async def test_legacy_launcher_loads_but_invalid_save_is_rejected(tmp_path_factory):
+    from auto_mas_core.host.config import ConfigAggregateError
+
+    exe = tmp_path_factory.mktemp("legacy-launcher") / "Other.exe"
     exe.touch()
+    config = MaaEndConfig.build(payload={"Game": {"LauncherPath": str(exe)}})
+    await config.activate()
+    assert config.Game.LauncherPath == exe.resolve()
     with pytest.raises(ValidationError, match="终末地启动器路径无效"):
-        MaaEndConfig.parse_patch({"Game": {"LauncherPath": str(exe)}})
+        await config.update(
+            MaaEndConfig.model_validate({"Game": {"LauncherPath": str(exe)}})
+        )
+    with pytest.raises(ConfigAggregateError, match="终末地启动器路径无效"):
+        config.Game.LauncherPath = exe
+        await config.commit()
+    assert config.Game.LauncherPath == exe.resolve()
 
 
 @pytest.mark.parametrize("invalid_path", [123, None, ""])
@@ -146,13 +157,16 @@ async def test_bad_legacy_install_path_does_not_block_other_managed_configs(
 
 
 @pytest.mark.parametrize("path", [None, ""])
-def test_launcher_can_be_cleared_when_validating_a_patch(path):
-    assert (
-        MaaEndConfig.parse_patch({"Game": {"LauncherPath": path}}).Game.LauncherPath
-        is None
-    )
+async def test_launcher_can_be_cleared_when_saving(tmp_path_factory, path):
+    exe = tmp_path_factory.mktemp("launcher-to-clear") / "Launcher.exe"
+    exe.touch()
+    config = MaaEndConfig.build(payload={"Game": {"LauncherPath": str(exe)}})
+    await config.activate()
+    assert config.Game.LauncherPath == exe.resolve()
+    await config.update(MaaEndConfig.model_validate({"Game": {"LauncherPath": path}}))
+    assert config.Game.LauncherPath is None
 
 
 def test_non_string_launcher_path_gives_a_validation_error():
-    with pytest.raises(ValidationError, match="终末地启动器路径无效"):
-        MaaEndConfig.parse_patch({"Game": {"LauncherPath": 123}})
+    with pytest.raises(ValidationError):
+        MaaEndConfig.model_validate({"Game": {"LauncherPath": 123}})

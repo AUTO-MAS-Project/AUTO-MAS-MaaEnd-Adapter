@@ -25,7 +25,7 @@ from copy import deepcopy
 from pathlib import Path as NativePath
 from typing import Annotated, Any, ClassVar, Literal
 
-from auto_mas_core import DesktopSessionRunFields, ScriptEntry
+from auto_mas_core import DesktopSessionRunFields, GameBinding, ScriptEntry, ui
 from auto_mas_core.host.config import (
     ConfigCollection,
     ConfigGroup,
@@ -65,6 +65,19 @@ MaaEndInstallPath = Annotated[
 
 
 class MaaEndConfig(ScriptEntry):
+    game: Annotated[
+        GameBinding, ui(visibility=lambda entry: entry._game_visibility())
+    ] = Field(default_factory=GameBinding)
+
+    def _game_visibility(self) -> UiVisibility:
+        from ..resource_loader import CLOUD_WEB_CONTROLLER
+
+        return (
+            UiVisibility.HIDE
+            if self.Game.ControllerType == CLOUD_WEB_CONTROLLER
+            else UiVisibility.SHOW
+        )
+
     related_config: ClassVar = {}
 
     @ui_visibility("action.edit_native")
@@ -113,7 +126,8 @@ class MaaEndConfig(ScriptEntry):
         def validate_launcher_path(cls, path: object, info: ValidationInfo) -> object:
             from ..tools.endfield_launcher import is_launcher_exe
 
-            if not info.context or not info.context.get("config_update"):
+            entry = (info.context or {}).get("entry")
+            if entry is not None and entry.activation_state == NodeState.INITIALIZING:
                 return path
             if path is None or (isinstance(path, str) and not path.strip()):
                 return path

@@ -21,7 +21,6 @@
 """
 
 from functools import partial
-from typing import Any
 
 from auto_mas_core import (
     Config,
@@ -45,18 +44,15 @@ from .api import router as maaend_router
 from .config import MaaEndConfig, MaaEndPlanConfig, MaaEndUserConfig
 from .config_service import MaaEndConfigService
 from .expander import MaaEndExpander
-from .manual_update import EndfieldUpdateExpander
 from .panel_api import PLUGIN_ID
 from .panel_api import router as panel_router
 from .resource_loader import load_maaend_controller_protocol
 from .tools.restore_service import RESTORE_POOLS
 
-# 端点仍按宿主脚本路由的绝对前缀挂载；api.py 里的路径是 /maaend/*，这里只加一次
-# /api/scripts，避免两边各写一遍前缀。
+# 所有专项端点归入插件命名空间，面板统一经插件网关调用。
 router = APIRouter()
-router.include_router(maaend_router, prefix="/api/scripts", tags=["脚本管理"])
 router.include_router(
-    maaend_router, prefix=f"/api/plugin/{PLUGIN_ID}", include_in_schema=False
+    maaend_router, prefix=f"/api/plugin/{PLUGIN_ID}", tags=["脚本管理"]
 )
 router.include_router(
     panel_router, prefix=f"/api/plugin/{PLUGIN_ID}", include_in_schema=False
@@ -95,14 +91,6 @@ def desktop_session_check(
     return read_controller
 
 
-def game_kind(script: ScriptEntry, patch: dict[str, Any]) -> str:
-    """按托管当前配置或保存补丁里的控制器协议限定可绑定的游戏类型。"""
-    controller = str(
-        (patch.get("Game") or {}).get("ControllerType", script.Game.ControllerType)
-    ).lower()
-    return "emulator" if controller == "adb" else "client"
-
-
 class Plugin(ScriptAdapterPlugin):
     """MaaEnd 专项插件入口。"""
 
@@ -120,14 +108,9 @@ class Plugin(ScriptAdapterPlugin):
         ),
         # 程序更新预取留在展开器：只有它知道安装目录与更新渠道。
         prefetch_check=MaaEndExpander.check_prefetch,
-        # 手动「检查更新」沿用托管入口；更新节点不对应实际账号。
-        maintenance_expander=EndfieldUpdateExpander,
-        maintenance_default_user_name="终末地客户端更新",
         # 账号页沿用宿主通用 /api/scripts/backup/*，由声明找到备份池。
         restore_pools=tuple(RESTORE_POOLS),
         desktop_session_check=desktop_session_check,
-        game_kind=game_kind,
-        game_kinds=("emulator", "client"),
         activity_game="endfield",
     )
 
