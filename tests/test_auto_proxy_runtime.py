@@ -9,8 +9,10 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
-from app.core import History, MaaFWManager
+from app.core import Config, History, MaaFWManager
+from app.models.config.setting import GlobalConfig
 from app.models.emulator import DeviceInfo, DeviceStatus
 from app.models.game_maintenance import MaintenanceWindow
 from app.models.task import TaskItem, TaskMode, TaskScriptItem, TaskUserItem
@@ -268,6 +270,58 @@ def runtime(monkeypatch, installation):
         start_game=start_game,
         close_game=close_game,
     )
+
+
+@pytest.mark.parametrize("scope", ["global", "user", "disabled"])
+async def test_ordinary_run_sends_statistics_to_subscribed_serverchan(
+    installation, runtime, monkeypatch, scope
+):
+    setting = GlobalConfig.build(
+        Notify={
+            "IfSendStatistic": scope == "global",
+            "IfServerChan": True,
+            "ServerChanKey": "global-test-key",
+            "SendTaskResultTime": "不推送",
+        }
+    )
+    await setting.activate()
+    monkeypatch.setattr(Config, "setting", setting)
+    runner = await _build_task(
+        installation,
+        [
+            {
+                "Info": {"IfQuickConfig": False},
+                "Notify": {
+                    "Enabled": True,
+                    "IfSendStatistic": scope == "user",
+                    "IfServerChan": True,
+                    "ServerChanKey": "user-test-key",
+                    "IfSendInventory": False,
+                },
+            }
+        ],
+    )
+    _write_queue(installation, runner, ("SeizeDeliveryJobs",))
+    sent = []
+
+    async def post(_client, url, *, json, headers):
+        sent.append((url, json))
+        return httpx.Response(200, json={"code": 0})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    await asyncio.wait_for(runner.run(), timeout=5)
+
+    assert runner.script_info.user_list[0].status == "完成"
+    if scope == "disabled":
+        assert sent == []
+    else:
+        assert len(sent) == 1
+        ((url, payload),) = sent
+        assert url == f"https://sctapi.ftqq.com/{scope}-test-key.send"
+        assert payload["title"].endswith("的自动代理统计报告")
+        assert "代理任务全部完成" in payload["desp"]
+        assert "抽数统计" not in payload["desp"]
+        assert "基质统计" not in payload["desp"]
 
 
 @pytest.fixture
