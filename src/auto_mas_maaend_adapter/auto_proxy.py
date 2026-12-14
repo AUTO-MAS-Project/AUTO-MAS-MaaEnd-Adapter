@@ -988,7 +988,7 @@ class AutoProxyTask(AutoProxyWorker):
         # 复用现有 MXU 选项转换与 PI 预任务命令解析，不复制上游显示设置逻辑。
         setting_options = self.launcher_game_setting_options.copy()
         if task_name == _MAAEND_LAUNCH_GAME_PRETASK and client_launcher_path(
-            self.script_config
+            self.cur_user_config, device=self.device
         ):
             launcher_path = self._launcher_path()
             if launcher_path is not None:

@@ -17,7 +17,7 @@ async def test_updates_each_account_installation_once(tmp_path, monkeypatch):
         script_config=script,
         controller_protocol="Win32",
         _cloud_web=False,
-        _updated_installations=set(),
+        _game_update_results={},
     )
     update = AsyncMock(return_value=SimpleNamespace(status="UpToDate"))
     monkeypatch.setattr(expander, "ensure_game_updated", update)

@@ -112,7 +112,8 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         self.temp_path: Path | None = None
         self.had_original_script_config = False
         self.prepared = False
-        self._updated_installations: set[Path] = set()
+        # 每轮按游戏安装目录缓存更新结果，None 表示可以继续运行。
+        self._game_update_results: dict[Path, str | None] = {}
         self._parent_started = False
         self._keep_last_game = False
         self.error_image_start_ns: int | None = None
@@ -570,8 +571,8 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             return None
         game_exe = info.path
         installation = game_exe.resolve().parent
-        if installation in self._updated_installations:
-            return None
+        if installation in self._game_update_results:
+            return self._game_update_results[installation]
         if not game_exe.is_file():
             # 路径填错或客户端被移走时留一行可查的说明，别让这道门静默消失
             logger.info(f"未找到终末地客户端，本轮不检查更新: {game_exe}")
@@ -592,19 +593,20 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             # 跑在半写入的客户端上，一律阻断。
             point(self, "game_update", state="failed")
             logger.opt(exception=True).error(
-                f"终末地客户端更新接管异常，中止本轮任务: {error}"
+                f"终末地客户端更新接管异常，中止该安装目录的任务: {installation} ({error})"
             )
-            return f"终末地客户端更新异常（{error}），已中止本轮任务"
+            reason = f"终末地客户端更新异常（{error}），已中止该安装目录的任务"
+            self._game_update_results[installation] = reason
+            return reason
 
         # 结论也要在调度台留一句：拦住本轮的那句之外，「已更新至 x」与「判不了所以放行」
         # 同样得看得见；UpToDate 每轮任务都会出，重复播没人看
         game_update_result(self, result)
         if result.status != "UpToDate":
             await push_dispatch_log(self.script_info, result.message)
-        if result.status == "NeedManualUpdate":
-            return result.message
-        self._updated_installations.add(installation)
-        return None
+        reason = result.message if result.status == "NeedManualUpdate" else None
+        self._game_update_results[installation] = reason
+        return reason
 
     def build_worker(self, user, config, *, device=None):
         """按任务模式构造 L4：自动代理 / 脚本配置 / 只读查看会话。"""
@@ -630,14 +632,13 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
                 await self._skip_maintenance(child.user_info, window)
                 return
             error = self._check_account_client(child)
+            if error is None:
+                error = await self._prepare_game_update(child)
             if error is not None:
                 await self.record_user_state(
                     child.user_info, status="异常", reason=error
                 )
                 return
-            failure = await self._prepare_game_update(child)
-            if failure is not None:
-                raise RuntimeError(failure)
             user_config = child.user_config
             config_base = maaend_config_base(
                 user_config.Info.Base if user_config is not None else None

@@ -925,18 +925,7 @@ async def test_all_users_in_maintenance_leave_installation_untouched(
     notice.assert_awaited_once()
 
 
-async def test_validate_account_before_update_and_dispatch(installation, monkeypatch):
-    root = installation
-    runner = await _build_task(root, [{}])
-    _write_queue(root, runner)
-    script = runner.script_config
-    script.Game.LaunchMode = "MAS"
-    script.Game.IfAutoUpdate = True
-    await script.commit()
-    parent = runner.device
-    parent.control.config.info.launch_path = root / "missing" / "Launcher.exe"
-    await parent.control.config.commit()
-
+async def _independent_device(root):
     games = config_manager.get_collection("games")
     folder = root / "B"
     folder.mkdir()
@@ -959,6 +948,26 @@ async def test_validate_account_before_update_and_dispatch(installation, monkeyp
     independent = DeviceHandle(
         control=control, ticket=TRIGGER_TICKET, device_uid=device_uid
     )
+    return independent
+
+
+async def test_validate_account_before_update_and_dispatch(installation, monkeypatch):
+    root = installation
+    runner = await _build_task(root, [{}])
+    _write_queue(root, runner)
+    script = runner.script_config
+    script.Game.LaunchMode = "MAS"
+    script.Game.IfAutoUpdate = True
+    await script.commit()
+    parent = runner.device
+    parent.control.config.info.launch_path = root / "missing" / "Launcher.exe"
+    await parent.control.config.commit()
+
+    independent = await _independent_device(root)
+    control = independent.control
+    uid = control.config.uid
+    device_uid = independent.device_uid
+    exe = control.config.info.path
     account = next(script.users.values())
     user = runner.script_info.user_list[0]
     monkeypatch.setattr(runner, "_maintenance_window", AsyncMock(return_value=None))
@@ -990,3 +999,121 @@ async def test_validate_account_before_update_and_dispatch(installation, monkeyp
         dispatch.assert_awaited_once_with(valid)
     finally:
         runner._install_access.close()
+
+
+async def test_native_launch_passes_account_launcher_to_process(
+    installation, monkeypatch
+):
+    root = installation
+    path = root / "ProtocolSpace.json"
+    data = json.loads(path.read_text(encoding="utf8"))
+    data["pretask"][0].update(
+        {
+            "exec": "agent/go-service",
+            "args": ["--pretask", "LaunchGamePC"],
+            "option": ["LaunchGamePCRegion", "LaunchGamePCLauncherPath"],
+        }
+    )
+    data["option"].update(
+        {
+            "LaunchGamePCRegion": {
+                "type": "select",
+                "cases": [{"name": "CN"}],
+                "default_case": "CN",
+            },
+            "LaunchGamePCLauncherPath": {
+                "type": "select",
+                "cases": [
+                    {"name": "Auto"},
+                    {"name": "Manual", "option": ["LaunchGamePCLauncherExe"]},
+                ],
+                "default_case": "Auto",
+            },
+            "LaunchGamePCLauncherExe": {
+                "type": "input",
+                "inputs": [
+                    {"name": "LauncherExe", "default": "", "pipeline_type": "string"}
+                ],
+            },
+        }
+    )
+    _write_json(path, data)
+    (root / "agent").mkdir(exist_ok=True)
+    (root / "agent/go-service").touch()
+    runner = await _build_task(root, [{}])
+    assert runner.device.control.config.info.launch_path is None
+    independent = await _independent_device(root)
+    launcher = independent.control.config.info.launch_path
+    account = next(runner.script_config.users.values())
+    account.game.game_id = independent.control.config.uid
+    account.game.device_id = independent.device_uid
+    await account.commit()
+    worker = runner.build_worker(
+        runner.script_info.user_list[0], account, device=independent
+    )
+    worker.maaend_root_path = root
+    worker.launcher_game_setting_options = {
+        "LaunchGamePCLauncherPath": {"type": "select", "value": "Auto"}
+    }
+    verify = Mock()
+    run = AsyncMock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(auto_proxy, "verify_launcher_signature", verify)
+    monkeypatch.setattr(auto_proxy.ProcessRunner, "run_process", run)
+    monkeypatch.setattr(auto_proxy, "push_dispatch_log", AsyncMock())
+    await worker._apply_launcher_game_settings(preserve_running_game=True)
+    verify.assert_called_once_with(launcher)
+    args = run.await_args.args
+    assert args[1:3] == ("--pretask", "LaunchGamePC")
+    options = json.loads(args[-1])
+    assert options["LaunchGamePCLauncherPath"] == "Manual"
+    assert options["LaunchGamePCLauncherExe"]["LauncherExe"] == str(launcher)
+    assert (
+        worker.launcher_game_setting_options["LaunchGamePCLauncherPath"]["value"]
+        == "Auto"
+    )
+
+
+@pytest.mark.parametrize("broken", [False, True])
+async def test_failed_game_update_only_blocks_shared_directory(
+    installation, monkeypatch, broken
+):
+    runner = await _build_task(installation, [{}, {}, {}])
+    script = runner.script_config
+    script.Game.IfAutoUpdate = True
+    await script.commit()
+    runner.controller_protocol = "Win32"
+    independent = await _independent_device(installation)
+    accounts = list(script.users.values())
+    accounts[-1].game.game_id = independent.control.config.uid
+    accounts[-1].game.device_id = independent.device_uid
+    await accounts[-1].commit()
+    failure = (
+        OSError("写入失败")
+        if broken
+        else SimpleNamespace(status="NeedManualUpdate", message="请手动更新")
+    )
+    update = AsyncMock(side_effect=[failure, SimpleNamespace(status="UpToDate")])
+    monkeypatch.setattr(expander, "ensure_game_updated", update)
+    monkeypatch.setattr(expander, "point", Mock())
+    monkeypatch.setattr(expander, "game_update_result", Mock())
+    monkeypatch.setattr(expander, "push_dispatch_log", AsyncMock())
+    monkeypatch.setattr(runner, "_maintenance_window", AsyncMock(return_value=None))
+    monkeypatch.setattr(runner, "_restore_script_config_from_temp", AsyncMock())
+    dispatch, failed = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(expander.UserExpander, "spawn", dispatch)
+    monkeypatch.setattr(runner, "record_user_state", failed)
+    users = runner.script_info.user_list
+    for user, account, device in zip(
+        users, accounts, [runner.device, runner.device, independent], strict=True
+    ):
+        worker = runner.build_worker(user, account, device=device)
+        await runner.spawn(worker)
+    assert [call.args[0] for call in update.await_args_list] == [
+        installation / "Endfield.exe",
+        independent.control.config.info.path,
+    ]
+    assert [call.args[0] for call in failed.await_args_list] == users[:2]
+    for call in failed.await_args_list:
+        assert call.kwargs["status"] == "异常"
+        assert ("写入失败" if broken else "请手动更新") in call.kwargs["reason"]
+    dispatch.assert_awaited_once_with(worker)
