@@ -1,5 +1,5 @@
 {
-  "plugins.maaend_adapter.panel.Infrastructure": "Infrastruktur und Handel",
+  "plugins.maaend_adapter.panel.Infrastructure": "🏗️ Infrastruktur und Handel",
   "plugins.maaend_adapter.panel.taskGroups": "Aufgabengruppen",
   "plugins.maaend_adapter.panel.enableTaskGroup": "Alle Aufgaben in dieser Gruppe aktivieren",
   "plugins.maaend_adapter.panel.taskRuns": "Führen Sie diese Aufgabe aus",
@@ -320,7 +320,7 @@
   "plugins.maaend_adapter.panel.sanityStrategyMas": "Aufgaben auswählen",
   "plugins.maaend_adapter.panel.sanityStrategyNative": "MaaEnd native Einstellungen",
   "plugins.maaend_adapter.panel.goPlan": "Ansichtsplan",
-  "plugins.maaend_adapter.panel.protocolSpaceEssenceDay": "Dieser Plan Slot läuft Essenz Landwirtschaft, so Protocol Space wird übersprungen.",
+  "plugins.maaend_adapter.panel.protocolSpaceEssenceDay": "Dieser Planplatz ist für das Farmen von Essenz vorgesehen. Protocol Space wird daher übersprungen.",
   "plugins.maaend_adapter.panel.filterWeapons": "Filterwaffen",
   "plugins.maaend_adapter.config.Update.Channel.options.stable": "Stabil",
   "plugins.maaend_adapter.config.Update.Channel.options.beta": "Beta",
