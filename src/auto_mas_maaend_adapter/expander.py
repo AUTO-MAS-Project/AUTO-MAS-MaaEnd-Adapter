@@ -95,7 +95,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
 
     def maintenance_game(self, user_config: MaaEndUserConfig) -> str | None:
         """按账号服务器声明宿主维护公告对应的游戏键，不支持的服务器不参与维护判断。"""
-        if isinstance(user_config, MaaEndUserConfig) and user_config.Info.Resource in {
+        if isinstance(user_config, MaaEndUserConfig) and user_config.info.server in {
             "官服",
             "CN",
         }:
@@ -172,7 +172,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         return super().can_run_user(entry) and (
             self.task_info.mode != TaskMode.AUTO_PROXY
             or not isinstance(entry, MaaEndUserConfig)
-            or entry.Info.RemainedDay != 0
+            or entry.info.remained_day != 0
         )
 
     async def main_task(self) -> None:
@@ -641,7 +641,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
                 return
             user_config = child.user_config
             config_base = maaend_config_base(
-                user_config.Info.Base if user_config is not None else None
+                user_config.info.mode if user_config is not None else None
             )
             logger.info(
                 f"账号 {child.user_info.info.user_id} 配置来源: "

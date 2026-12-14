@@ -149,9 +149,10 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     user_ui = config_editor_context(user)
     assert user_ui.blocks is None
     assert user_ui.frontendSurfaces == {"user": user_mount}
-    assert any(
-        hint["field"] == "edit_native" and hint["editable"]
-        for hint in user._get_ui_hints()["action"]
+    assert "ScriptConfig" in user.info.supported_modes
+    assert all(
+        hint["field"] != "edit_native"
+        for hint in user._get_ui_hints().get("action", [])
     )
     assert [(pool.key, pool.kind) for pool in user_ui.backupTargets] == [
         ("mas", "user"),
@@ -164,14 +165,14 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
         hint["field"] == "Key" and hint["editable"]
         for hint in plan._get_ui_hints()["ALL"]
     )
-    resource_before = user.Info.Resource
+    resource_before = user.info.server
     script.Game.ControllerType = "CloudWeb"
     await script.commit()
-    assert not any(hint["field"] == "Resource" for hint in user._get_ui_hints()["Info"])
+    assert not any(hint["field"] == "server" for hint in user._get_ui_hints()["info"])
     script.Game.ControllerType = "Win32-Front"
     await script.commit()
-    assert any(hint["field"] == "Resource" for hint in user._get_ui_hints()["Info"])
-    assert user.Info.Resource == resource_before
+    assert any(hint["field"] == "server" for hint in user._get_ui_hints()["info"])
+    assert user.info.server == resource_before
 
     prefix = f"/api/plugin/{NAME}"
     async with AsyncClient(

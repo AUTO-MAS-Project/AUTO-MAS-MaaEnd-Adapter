@@ -17,19 +17,19 @@ const props = defineProps<{
   canConfigure: (name: string) => boolean
   t: (key: string) => string
 }>()
-type ModeField = 'SanityMode' | 'AutoEssenceMode'
+type ModeField = 'sanity_mode' | 'auto_essence_mode'
 const emit = defineEmits<{
   save: [field: string, value: ConfigValue]
   saveProtocol: [field: string, value: ConfigValue]
-  saveInfo: [field: ModeField | 'SanityStrategy', value: string]
+  saveInfo: [field: ModeField | 'sanity_strategy', value: string]
   reload: []
 }>()
 
 const task = computed(() => props.panel.values.value.Task ?? {})
-const info = computed(() => props.panel.values.value.Info ?? {})
-const strategy = computed(() => info.value.SanityStrategy ?? props.context.sanityStrategy)
-const sanityMode = computed(() => String(info.value.SanityMode ?? props.context.sanityMode))
-const essenceMode = computed(() => String(info.value.AutoEssenceMode ?? props.context.essenceMode))
+const info = computed(() => props.panel.values.value.info ?? {})
+const strategy = computed(() => info.value.sanity_strategy ?? props.context.sanityStrategy)
+const sanityMode = computed(() => String(info.value.sanity_mode ?? props.context.sanityMode))
+const essenceMode = computed(() => String(info.value.auto_essence_mode ?? props.context.essenceMode))
 const sanityPlanMode = computed(() => sanityMode.value !== 'Fixed')
 const essencePlanMode = computed(() => !['Fixed', 'Native'].includes(essenceMode.value))
 const sanityPlan = computed(() => props.context.plans[sanityMode.value])
@@ -43,13 +43,13 @@ const strategyOptions = computed(() => [
 
 function modeOptions(field: ModeField) {
   const hint = props.panel.groups.value
-    .find(group => group.name === 'Info')
+    .find(group => group.name === 'info')
     ?.hints.find(item => 'field' in item && item.field === field)
   const options = hint && 'options' in hint && Array.isArray(hint.options) ? hint.options : undefined
   return options?.map(({ value, label }: { value: string; label?: string }) => ({
     value,
     label: label ?? props.t(value),
-  })) ?? choices(field === 'SanityMode' ? ['Fixed'] : ['Fixed', 'Native'], props.t)
+  })) ?? choices(field === 'sanity_mode' ? ['Fixed'] : ['Fixed', 'Native'], props.t)
 }
 
 function openPlan(planId: string) {
@@ -79,7 +79,7 @@ const nativeDisabled = computed(() => props.disabled || props.panel.nativeSessio
             :value="strategy"
             :disabled="disabled"
             class="strategy-options"
-            @change="emit('saveInfo', 'SanityStrategy', $event.target.value)"
+            @change="emit('saveInfo', 'sanity_strategy', $event.target.value)"
           >
             <a-radio-button v-for="option in strategyOptions" :key="option.value" :value="option.value">
               {{ option.label }}
@@ -109,9 +109,9 @@ const nativeDisabled = computed(() => props.disabled || props.panel.nativeSessio
               <a-form-item :label="t('sanityMode')">
                 <a-select
                   :value="sanityMode"
-                  :options="modeOptions('SanityMode')"
+                  :options="modeOptions('sanity_mode')"
                   :disabled="disabled"
-                  @change="(next: string) => emit('saveInfo', 'SanityMode', next)"
+                  @change="(next: string) => emit('saveInfo', 'sanity_mode', next)"
                 />
               </a-form-item>
             </a-col>
@@ -169,9 +169,9 @@ const nativeDisabled = computed(() => props.disabled || props.panel.nativeSessio
             <a-form-item :label="t('essenceConfigMode')">
               <a-select
                 :value="essenceMode"
-                :options="modeOptions('AutoEssenceMode')"
+                :options="modeOptions('auto_essence_mode')"
                 :disabled="disabled"
-                @change="(next: string) => emit('saveInfo', 'AutoEssenceMode', next)"
+                @change="(next: string) => emit('saveInfo', 'auto_essence_mode', next)"
               />
             </a-form-item>
           </a-col>

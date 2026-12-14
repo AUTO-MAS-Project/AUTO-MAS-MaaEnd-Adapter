@@ -57,13 +57,41 @@ class DisplayTypeReader(Protocol):
 
 async def import_native_config(owner) -> None:
     """在托管配置锁内选定导入范围，并等待文件替换真正结束。"""
-    async with owner.lock_native_import() as script:
+    from auto_mas_core import Config
+
+    script = (
+        owner
+        if isinstance(owner, RuntimeMaaEndConfig)
+        else (owner.parent.parent if owner.parent is not None else None)
+    )
+    if (
+        not isinstance(script, RuntimeMaaEndConfig)
+        or script.deleted
+        or Config.ScriptConfig.get(script.uid) is not script
+    ):
+        raise ReportableError("托管配置已不存在，请刷新后重试")
+    ticket = await script.try_lock_x(cascade=True)
+    if ticket is None:
+        raise ReportableError("托管或账号正在使用，无法导入配置")
+    try:
+        if owner.deleted or (
+            owner is not script and script.users.get(owner.uid) is not owner
+        ):
+            raise ReportableError("账号配置已不存在，请刷新后重试")
         base = (
-            BASE_SHARED if owner is script else normalize_base_source(owner.Info.Base)
+            BASE_SHARED if owner is script else normalize_base_source(owner.info.mode)
         )
         if base == BASE_NATIVE:
             raise ReportableError("原生来源直接使用 MaaEnd 原有配置")
-        target = owner.native_import_directory(shared=base == BASE_SHARED)
+        directory = "Default" if base == BASE_SHARED else str(owner.uid)
+        try:
+            target = (
+                Config.data_path.resolve() / str(script.uid) / directory / "ConfigFile"
+            )
+            if target.resolve() != target:
+                raise ReportableError("配置导入目录不能指向其他位置")
+        except (OSError, RuntimeError) as error:
+            raise ReportableError("无法确认配置导入目录，请检查目录权限") from error
         try:
             await asyncio.to_thread(
                 MaaEndConfigService.import_config,
@@ -74,6 +102,9 @@ async def import_native_config(owner) -> None:
         except OSError as error:
             logger.opt(exception=True).warning("MaaEnd 配置导入失败")
             raise ReportableError("MaaEnd 配置导入失败，请检查配置目录权限") from error
+
+    finally:
+        await script.unlock(ticket)
 
 
 class MaaEndConfigService:
@@ -207,7 +238,7 @@ class MaaEndConfigService:
             if str(uid) == owner
             or (
                 owner == "Default"
-                and normalize_base_source(user.Info.Base) == BASE_SHARED
+                and normalize_base_source(user.info.mode) == BASE_SHARED
             )
         ]
         for archive_user_id, user in archive_users or [(owner, None)]:

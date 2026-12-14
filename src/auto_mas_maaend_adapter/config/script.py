@@ -31,14 +31,17 @@ from auto_mas_core.host.config import (
     ConfigGroup,
     ExportContext,
     NodeState,
+    Trigger,
     UiVisibility,
     Virtual,
     collection,
     encrypted,
+    trigger,
     trigger_field,
     ui_visibility,
     virtual_field,
 )
+from auto_mas_core.host.config_hints import LegacyMarker
 from auto_mas_core.host.config_types import (
     STANDARD_BLOCKED_DIRS,
     CliArgumentString,
@@ -80,9 +83,10 @@ class MaaEndConfig(ScriptEntry):
 
     related_config: ClassVar = {}
 
-    @ui_visibility("action.edit_native")
-    def _edit_native_visibility(self) -> UiVisibility:
-        return self.native_config_visibility()
+    class Action(ConfigGroup):
+        import_native: Trigger = trigger(timeout=300, description="导入原生配置")
+
+    action: Action = Field(default_factory=Action)
 
     @ui_visibility("action.import_native")
     def _import_native_visibility(self) -> UiVisibility:
@@ -328,6 +332,31 @@ class MaaEndConfig(ScriptEntry):
             and "users" in document
         ):
             document["UserData"] = document.pop("users")
+            # 内置版仍从 UserData 下的旧字段读取。只转换磁盘和导出副本，
+            # 不在运行模型或 API 上维护两套值。
+            for user in document["UserData"]["data"].values():
+                for group, model, old_group in (
+                    ("info", MaaEndUserConfig.InfoFields, "Info"),
+                    ("notify", MaaEndUserConfig.NotifyFields, "Notify"),
+                ):
+                    values = user.get(group, {})
+                    for name, field in model.model_fields.items():
+                        if name not in values:
+                            continue
+                        for marker in field.metadata:
+                            if (
+                                isinstance(marker, LegacyMarker)
+                                and marker.group == old_group
+                                and marker.convert is None
+                            ):
+                                user.setdefault(old_group, {})[marker.name] = (
+                                    values.pop(name)
+                                )
+                                break
+                    if not values:
+                        user.pop(group, None)
+                if "custom_webhooks" in user:
+                    user["Notify_CustomWebhooks"] = user.pop("custom_webhooks")
         return document
 
     users: ConfigCollection[MaaEndUserConfig] = collection(MaaEndUserConfig)

@@ -50,18 +50,21 @@ async def test_saved_accounts_can_still_be_read_by_the_builtin_adapter(tmp_path)
     scripts = ConfigCollection.build([MaaEndConfig], file=path)
     await scripts.activate()
     script = scripts[script_id]
-    assert script.users[user_id].Info.Name == "旧账号"
-    script.users[user_id].Info.Name = "在新版改名"
+    assert script.users[user_id].info.name == "旧账号"
+    script.users[user_id].info.name = "在新版改名"
     await script.users[user_id].commit()
     await config_manager.flush()
 
     api = script.model_dump()
-    assert api["users"]["data"][str(user_id)]["Info"]["Name"] == "在新版改名"
+    assert api["users"]["data"][str(user_id)]["info"]["name"] == "在新版改名"
     assert "UserData" not in api
     old_scripts = ConfigCollection.build(
         [BuiltinMaaEndConfig], payload=io.read_dict_file(path)
     )
     await old_scripts.activate()
+    reloaded = ConfigCollection.build([MaaEndConfig], payload=io.read_dict_file(path))
+    await reloaded.activate()
+    assert reloaded[script_id].users[user_id].info.name == "在新版改名"
     assert list(old_scripts[script_id].UserData.keys()) == [user_id]
     assert old_scripts[script_id].UserData[user_id].Info.Name == "在新版改名"
 
@@ -105,7 +108,7 @@ def test_script_payload_migrates_fullscreen_restore():
     assert normalized["Game"]["RestoreResolution"] == "1920x1080"
 
 
-def test_user_virtual_fields_follow_legacy_info():
+def test_user_fields_read_legacy_info():
     user = MaaEndUserConfig.model_validate(
         {"Info": {"Name": "账号一", "Status": False}}
     )
@@ -115,7 +118,7 @@ def test_user_virtual_fields_follow_legacy_info():
 
 def test_user_legacy_mode_maps_to_base():
     user = MaaEndUserConfig.model_validate({"Info": {"Mode": "自定义"}})
-    assert user.Info.Base == "independent"
+    assert user.info.mode == "independent"
 
 
 def test_plan_name_projects_to_info():

@@ -108,17 +108,17 @@ async def user_context(script_id: UUID, user: UserPanel):
     return {
         "path": script.Info.Path,
         "controller": script.Game.ControllerType,
-        "base": user.Info.Base,
-        "quickConfig": user.Info.IfQuickConfig,
-        "sanityStrategy": user.Info.SanityStrategy,
-        "sanityMode": user.Info.SanityMode,
-        "essenceMode": user.Info.AutoEssenceMode,
+        "base": user.info.mode,
+        "quickConfig": user.info.if_quick_config,
+        "sanityStrategy": user.info.sanity_strategy,
+        "sanityMode": user.info.sanity_mode,
+        "essenceMode": user.info.auto_essence_mode,
         "inventoryDefaults": MAAEND_INVENTORY_TARGET_DEFAULTS,
         "plans": {
             str(uid): {"name": plan.Info.Name, "key": plan.get_current_key()}
             for uid, plan in Config.PlanConfig.items()
             if isinstance(plan, MaaEndPlanConfig)
-            and uid in (user.Info.SanityMode, user.Info.AutoEssenceMode)
+            and uid in (user.info.sanity_mode, user.info.auto_essence_mode)
         },
     }
 

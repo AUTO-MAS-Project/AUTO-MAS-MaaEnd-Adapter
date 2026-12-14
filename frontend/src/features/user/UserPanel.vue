@@ -30,7 +30,7 @@ const canImportNative = computed(() =>
 const selectedGroupKey = ref('Infrastructure')
 let contextRevision = 0
 let optionsPath: string | null = null
-const info = computed(() => config.value.Info ?? {})
+const info = computed(() => config.value.info ?? {})
 const task = computed(() => config.value.Task ?? {})
 const cloudWeb = computed(() => context.value?.controller === 'CloudWeb')
 const supported = computed(
@@ -82,13 +82,13 @@ const dailyChoices = computed(() =>
 const extraFields = computed(() => {
   const fields = [
     {
-      field: 'Id',
+      field: 'id',
       hint: cloudWeb.value ? undefined : t('basicAccountIdHint'),
       placeholder: t('basicAccountIdPlaceholder'),
       grid: { md: 8 },
     },
     {
-      field: 'Password',
+      field: 'password',
       hint: t('basicPasswordHint'),
       placeholder: t('basicPasswordPlaceholder'),
       grid: { md: 8 },
@@ -97,11 +97,11 @@ const extraFields = computed(() => {
   if (cloudWeb.value || !resources.value?.servers.length) return fields
 
   const options = resources.value.servers
-  const saved = String(info.value.Resource ?? '')
+  const saved = String(info.value.server ?? '')
   return [
     ...fields,
     {
-      field: 'Resource',
+      field: 'server',
       type: 'select',
       placeholder: t('basicServerPlaceholder'),
       grid: { md: 12, startRow: true },
@@ -137,10 +137,10 @@ async function reload(force = false) {
 watch(
   [
     () => panel.configRevision.value,
-    () => info.value.Base,
-    () => info.value.IfQuickConfig,
-    () => info.value.SanityMode,
-    () => info.value.AutoEssenceMode,
+    () => info.value.mode,
+    () => info.value.if_quick_config,
+    () => info.value.sanity_mode,
+    () => info.value.auto_essence_mode,
   ],
   () => void reload(),
   { immediate: true }
@@ -171,9 +171,9 @@ function save(field: string, next: ConfigValue) {
   })
 }
 
-function saveInfo(field: 'SanityStrategy' | 'SanityMode' | 'AutoEssenceMode', next: string) {
+function saveInfo(field: 'sanity_strategy' | 'sanity_mode' | 'auto_essence_mode', next: string) {
   return runOperation(async () => {
-    assertSaved(await panel.saveConfig(panelChanges([{ group: 'Info', field, value: next }])))
+    assertSaved(await panel.saveConfig(panelChanges([{ group: 'info', field, value: next }])))
   })
 }
 
@@ -256,9 +256,9 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
     <a-form layout="vertical" :colon="false" class="maaend-config-source">
       <ConfigSourceBlock
         :panel="panel"
-        :quick-config-readonly="!supported && !info.IfQuickConfig"
-        :base-binding="{ group: 'Info', field: 'Base' }"
-        :quick-config-binding="{ group: 'Info', field: 'IfQuickConfig' }"
+        :quick-config-readonly="!supported && !info.if_quick_config"
+        :base-binding="{ group: 'info', field: 'mode' }"
+        :quick-config-binding="{ group: 'info', field: 'if_quick_config' }"
       />
       <a-button
         v-if="context?.path && canImportNative"
@@ -283,7 +283,7 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
       <a-alert v-else-if="resources && !supported" type="warning" show-icon :message="t('win32Only')" />
       <a-alert v-if="cloudWeb" type="info" show-icon :message="t('cloudWebAccountHint')" />
 
-      <template v-if="context && info.IfQuickConfig && supported">
+      <template v-if="context && info.if_quick_config && supported">
         <section v-if="selectedGroup || dailyChoices.length" class="task-config-section">
           <h2 class="section-heading">{{ t('taskConfiguration') }}</h2>
           <div v-if="selectedGroup" class="task-editor-layout">

@@ -796,7 +796,7 @@ async def test_trailing_disabled_and_expired_accounts_do_not_run_or_close_game(
         "跳过",
     ]
     configs = list(runner.script_config.users.values())
-    assert [account.Info.RemainedDay for account in configs] == [0, -1, 0]
+    assert [account.info.remained_day for account in configs] == [0, -1, 0]
     assert runtime.start_game.await_count == 1
     runtime.close_game.assert_not_awaited()
 

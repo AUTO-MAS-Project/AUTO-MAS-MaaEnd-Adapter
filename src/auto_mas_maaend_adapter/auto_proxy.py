@@ -564,7 +564,7 @@ class AutoProxyTask(AutoProxyWorker):
         self.game_launch_result_path = (
             Path.cwd() / f"data/{self.script_info.script_id}/game-launch.json"
         )
-        # 账号级「节点详情推送」开关（Notify.PushLogMode），prepare 时按配置启用
+        # 账号级「节点详情推送」开关（notify.push_log_mode），prepare 时按配置启用
         self.push_log_enabled = False
         self.inventory_status_messages: set[str] = set()
         self.reward_item_labels: dict[str, str] = {}
@@ -653,9 +653,9 @@ class AutoProxyTask(AutoProxyWorker):
     async def run_user_scripts_before(self) -> None:
         """执行账号级任务前脚本；每账号一次，先于全部重试。"""
         self._user_scripts_started = True
-        if self.cur_user_config.Info.IfScriptBeforeTask:
+        if self.cur_user_config.info.if_script_before_task:
             await execute_script_task(
-                self.cur_user_config.Info.ScriptBeforeTask, "脚本前任务"
+                self.cur_user_config.info.script_before_task, "脚本前任务"
             )
 
     async def run_user_scripts_after(self) -> None:
@@ -663,10 +663,10 @@ class AutoProxyTask(AutoProxyWorker):
         if not self._user_scripts_started:
             return
         self._user_scripts_started = False
-        if self.cur_user_config.Info.IfScriptAfterTask:
+        if self.cur_user_config.info.if_script_after_task:
             try:
                 await execute_script_task(
-                    self.cur_user_config.Info.ScriptAfterTask, "脚本后任务"
+                    self.cur_user_config.info.script_after_task, "脚本后任务"
                 )
             except Exception as error:
                 message = f"账号任务后脚本执行失败：{error}"
@@ -1003,7 +1003,7 @@ class AutoProxyTask(AutoProxyWorker):
                     "values": {"LauncherExe": str(launcher_path)},
                 }
         if task_name == _MAAEND_LAUNCH_GAME_PRETASK:
-            server = self.cur_user_config.Info.Resource
+            server = self.cur_user_config.info.server
             setting_options["LaunchGamePCRegion"] = {
                 "type": "select",
                 "value": "CN" if server == "官服" else server,
@@ -1351,7 +1351,7 @@ class AutoProxyTask(AutoProxyWorker):
             await self._skip_account("今日代理次数已达上限, 跳过该账号")
             return None
 
-        account_id = str(self.cur_user_config.Info.Id).strip()
+        account_id = str(self.cur_user_config.info.id).strip()
         if self._cloud_web and account_id:
             return await self._reject_account(
                 "云终末地网页端使用壳窗口当前登录的账号，请清空托管账号 ID 后重试"
@@ -1401,7 +1401,7 @@ class AutoProxyTask(AutoProxyWorker):
                     "当前 MaaEnd 版本不支持内置账号切换，请更新 MaaEnd 后重试"
                 )
 
-        config_base = maaend_config_base(self.cur_user_config.Info.Base)
+        config_base = maaend_config_base(self.cur_user_config.info.mode)
         if config_base == CONFIG_BASE_NATIVE:
             config_file = (
                 Path.cwd() / f"data/{self.script_info.script_id}/Temp/mxu-MaaEnd.json"
@@ -1422,7 +1422,7 @@ class AutoProxyTask(AutoProxyWorker):
                 "未找到 MaaEnd 配置文件, 请先完成「MaaEnd 配置」步骤"
             )
 
-        if self.cur_user_config.Info.IfQuickConfig:
+        if self.cur_user_config.info.if_quick_config:
             self._prepare_auto_collect_routes()
             daily_once_skip_reason = self._daily_once_skip_reason()
             if daily_once_skip_reason is not None:
@@ -1482,7 +1482,7 @@ class AutoProxyTask(AutoProxyWorker):
         self.auto_collect_routes = {}
         self.auto_collect_run_at = None
         if (
-            not self.cur_user_config.Info.IfQuickConfig
+            not self.cur_user_config.info.if_quick_config
             or not self.cur_user_config.Task.IfAutoCollect
         ):
             return
@@ -1538,12 +1538,12 @@ class AutoProxyTask(AutoProxyWorker):
         """分别读取协议空间与基质开关，轮换计划只影响对应任务。"""
         if task_name == "AutoEssence":
             return self.cur_user_config.Task.IfAutoEssence and (
-                self.cur_user_config.Info.AutoEssenceMode == "Native"
+                self.cur_user_config.info.auto_essence_mode == "Native"
                 or self.cur_user_config.get_effective_essence_task_key() is not None
             )
         if not self.cur_user_config.Task.IfProtocolSpace:
             return False
-        if self.cur_user_config.Info.SanityStrategy != "MAS":
+        if self.cur_user_config.info.sanity_strategy != "MAS":
             return True
         key, _ = self.cur_user_config.get_effective_sanity_task_key()
         return key["SanityTaskType"] != "Essence"
@@ -1605,7 +1605,7 @@ class AutoProxyTask(AutoProxyWorker):
 
         # ── 推送详情开关（在专项侧，不在 log_box）：关闭时不创建采集会话 ──
         # 该账号 push_log 保持为空，报告聚合自然只有结果行
-        self.push_log_mode = self.cur_user_config.Notify.PushLogMode
+        self.push_log_mode = self.cur_user_config.notify.push_log_mode
         self.push_log_enabled = self.push_log_mode != "关闭"
 
         maaend_root_path = self.script_config.Info.Path
@@ -1620,7 +1620,7 @@ class AutoProxyTask(AutoProxyWorker):
             (1, 23), "%Y-%m-%d %H:%M:%S.%f", self.check_log
         )
 
-        if not self.cur_user_config.Info.IfQuickConfig:
+        if not self.cur_user_config.info.if_quick_config:
             self.first_run_mode = "Routine"
             self.completed_phases = {
                 mode: mode != "Routine" for mode in MAAEND_RUN_MOOD_BOOK
@@ -1762,9 +1762,9 @@ class AutoProxyTask(AutoProxyWorker):
                 ) or self._daily_once_task_done(name):
                     continue
                 native = (
-                    self.cur_user_config.Info.SanityStrategy == "Native"
+                    self.cur_user_config.info.sanity_strategy == "Native"
                     if name == "ProtocolSpace"
-                    else self.cur_user_config.Info.AutoEssenceMode == "Native"
+                    else self.cur_user_config.info.auto_essence_mode == "Native"
                 )
                 if not native:
                     if self._maaend_task_supported(name) is not False:
@@ -2044,7 +2044,7 @@ class AutoProxyTask(AutoProxyWorker):
         await self.run_user_scripts_before()
 
         run_times_limit = self.script_config.Run.RunTimesLimit
-        if_quick_config = self.cur_user_config.Info.IfQuickConfig
+        if_quick_config = self.cur_user_config.info.if_quick_config
         i = 0
         mode_order = list(MAAEND_RUN_MOOD_BOOK)
         mode_index = 0
@@ -2094,7 +2094,7 @@ class AutoProxyTask(AutoProxyWorker):
             account_switch_method = self._account_switch_method()
             use_mas_account_switch = account_switch_method == "MAS"
             cloud_adb = str(self.script_config.Game.ControllerType) == "CloudADB"
-            if cloud_adb and str(self.cur_user_config.Info.Id).strip():
+            if cloud_adb and str(self.cur_user_config.info.id).strip():
                 self.retryable = False
                 await self.handle_pre_maaend_error(
                     "云终末地暂不支持自动切号，请清空账号并先登录游戏",
@@ -2144,7 +2144,7 @@ class AutoProxyTask(AutoProxyWorker):
                 )
                 break
 
-            account_id = str(self.cur_user_config.Info.Id).strip()
+            account_id = str(self.cur_user_config.info.id).strip()
             if use_mas_account_switch and account_id:
                 from .tools.login import LoginNotReadyError, login
 
@@ -2837,7 +2837,7 @@ class AutoProxyTask(AutoProxyWorker):
                 self.maaend_set_path / "mxu-MaaEnd.json"
             )
 
-        config_base = maaend_config_base(self.cur_user_config.Info.Base)
+        config_base = maaend_config_base(self.cur_user_config.info.mode)
         maaend_config_path = (
             Path.cwd() / f"data/{self.script_info.script_id}/Temp"
             if config_base == CONFIG_BASE_NATIVE
@@ -2943,11 +2943,11 @@ class AutoProxyTask(AutoProxyWorker):
                 or task.get("taskName") == "__MXU_KILLPROC__"
             ]
 
-        if_quick_config = self.cur_user_config.Info.IfQuickConfig
+        if_quick_config = self.cur_user_config.info.if_quick_config
         if if_quick_config:
             self._drop_removed_medication_task(maaend_tasks)
 
-        account_id = str(self.cur_user_config.Info.Id).strip()
+        account_id = str(self.cur_user_config.info.id).strip()
         if not self._cloud_web and (if_quick_config or account_id):
             replace_account_switch_task(
                 tasks=maaend_tasks,
@@ -3092,8 +3092,8 @@ class AutoProxyTask(AutoProxyWorker):
 
         sanity_task_key = {}
         sanity_task_type = ""
-        native_sanity = self.cur_user_config.Info.SanityStrategy == "Native"
-        inventory_sanity = self.cur_user_config.Info.SanityStrategy == "Inventory"
+        native_sanity = self.cur_user_config.info.sanity_strategy == "Native"
+        inventory_sanity = self.cur_user_config.info.sanity_strategy == "Inventory"
         essence_key = None
         if if_quick_config:
             if (
@@ -3177,7 +3177,7 @@ class AutoProxyTask(AutoProxyWorker):
                         native = (
                             native_sanity
                             if task_name_value == "ProtocolSpace"
-                            else self.cur_user_config.Info.AutoEssenceMode == "Native"
+                            else self.cur_user_config.info.auto_essence_mode == "Native"
                         )
                         task_enabled = self._quick_sanity_task_enabled(
                             task_name_value
@@ -3226,7 +3226,7 @@ class AutoProxyTask(AutoProxyWorker):
                     native = (
                         native_sanity
                         if name == "ProtocolSpace"
-                        else self.cur_user_config.Info.AutoEssenceMode == "Native"
+                        else self.cur_user_config.info.auto_essence_mode == "Native"
                     )
                     if (
                         native
@@ -3583,7 +3583,7 @@ class AutoProxyTask(AutoProxyWorker):
                         ):
                             task_index[task_name]["index"] += 1
 
-                    if self.cur_user_config.Info.IfQuickConfig:
+                    if self.cur_user_config.info.if_quick_config:
                         await self._mark_daily_once_tasks_completed(
                             completed_task_names
                         )
@@ -3887,7 +3887,7 @@ class AutoProxyTask(AutoProxyWorker):
         history_records = []
         stage_log_paths = []
         stage_directory = None
-        inventory_notify = self.cur_user_config.Notify.IfSendInventory
+        inventory_notify = self.cur_user_config.notify.if_send_inventory
         if self.push_log_enabled or inventory_notify:
             try:
                 stage_directory = tempfile.TemporaryDirectory(
@@ -4010,13 +4010,13 @@ class AutoProxyTask(AutoProxyWorker):
         )
 
         success_symbol = "√" if completed else "X"
-        pull_count_notify = self.cur_user_config.Notify.IfSendStatistic and bool(
+        pull_count_notify = self.cur_user_config.notify.if_send_statistic and bool(
             statistics.get("pull_count_statistics")
         )
         report_targets = []
         if history_records and (inventory_notify or pull_count_notify):
             report_targets.append(Notify.global_target())
-            if self.cur_user_config.Notify.Enabled:
+            if self.cur_user_config.notify.enabled:
                 report_targets.append(Notify.user_target(self.cur_user_config))
 
         if inventory_notify and history_records:
@@ -4066,10 +4066,10 @@ class AutoProxyTask(AutoProxyWorker):
         if completed:
             if (
                 self.cur_user_config.Data.ProxyTimes == 0
-                and self.cur_user_config.Info.RemainedDay > 0
+                and self.cur_user_config.info.remained_day > 0
             ):
-                self.cur_user_config.Info.RemainedDay = (
-                    self.cur_user_config.Info.RemainedDay - 1
+                self.cur_user_config.info.remained_day = (
+                    self.cur_user_config.info.remained_day - 1
                 )
                 await self.cur_user_config.commit()
             self.cur_user_config.Data.ProxyTimes = (

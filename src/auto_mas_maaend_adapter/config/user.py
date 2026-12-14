@@ -26,33 +26,45 @@ from datetime import datetime, tzinfo
 from typing import Annotated, Any, ClassVar, Literal
 from uuid import UUID
 
-from auto_mas_core import AccountGameBinding, UiVisibility, UserEntry, ui, ui_visibility
+from auto_mas_core import (
+    AccountGameBinding,
+    TagItem,
+    UiVisibility,
+    UserEntry,
+    ui,
+    ui_visibility,
+)
 from auto_mas_core.host.config import (
     ConfigCollection,
     ConfigGroup,
+    Trigger,
     UiHintsMap,
     Virtual,
     collection,
     encrypted,
     legacy,
     ref,
+    trigger,
     trigger_field,
     virtual_field,
 )
-from auto_mas_core.host.config_types import JsonDictString, JsonListString
+from auto_mas_core.host.config_types import (
+    FilePath,
+    JsonDictString,
+    JsonListString,
+    WindowsNameString,
+)
 from auto_mas_core.host.models_config_queue import Webhook
 from auto_mas_core.host.models_config_shared import (
-    AccountCredentialFields,
-    AccountNameFields,
     AccountRunFields,
     AccountRunStatusFields,
-    AccountScriptHookFields,
     migrate_maaend_sanity_tasks,
+    none_as,
     normalize_maaend_plan_key,
 )
 from auto_mas_core.host.utils import UTC4
 from auto_mas_core.host.utils import constants as _utils_constants
-from pydantic import Field, PrivateAttr
+from pydantic import Field, PrivateAttr, model_validator
 
 from ..resource_loader import CLOUD_WEB_CONTROLLER
 from .plan import MaaEndPlanConfig
@@ -103,7 +115,7 @@ def _tag_last_status(status: object) -> str:
 
 def _tag_notes(config: Any) -> dict:
     """备注标签。"""
-    notes = config.Info.Notes
+    notes = config.info.notes
     return {
         "text": (f"备注：{notes}" if len(notes) <= 20 else f"备注：{notes[:20]}..."),
         "color": "default",
@@ -122,7 +134,7 @@ def _tag_proxy(config: Any, label: str = "日常", tz: tzinfo = UTC4) -> dict:
 
 def _tag_remained_days(config: Any) -> dict:
     """剩余天数标签。"""
-    remained_day = config.Info.RemainedDay
+    remained_day = config.info.remained_day
     if remained_day == -1:
         tag_color = "default"
     elif remained_day == 0:
@@ -158,15 +170,11 @@ class MaaEndUserConfig(UserEntry):
 
     related_config: ClassVar = {}
 
-    @ui_visibility("action.edit_native")
-    def _edit_native_visibility(self) -> UiVisibility:
-        return self.native_config_visibility()
-
     @ui_visibility("action.import_native")
     def _import_native_visibility(self) -> UiVisibility:
         return (
             UiVisibility.HIDE
-            if self.Info.Base == _utils_constants.BASE_NATIVE
+            if self.info.mode == _utils_constants.BASE_NATIVE
             else UiVisibility.SHOW
         )
 
@@ -184,44 +192,95 @@ class MaaEndUserConfig(UserEntry):
 
     Data: DataFields = Field(default_factory=DataFields)
 
-    class InfoFields(
-        AccountNameFields, AccountCredentialFields, AccountScriptHookFields
-    ):
-        Base: Annotated[
+    @model_validator(mode="before")
+    @classmethod
+    def _prepare_input(cls, value):
+        """旧版同时保存了基类默认值和专项设置，读取专项实际使用的值。"""
+        if isinstance(value, dict) and ("Info" in value or "Notify" in value):
+            value = dict(value)
+            if isinstance(value.get("Info"), dict) and isinstance(
+                value.get("info"), dict
+            ):
+                metadata = dict(value["info"])
+                for old, current in (
+                    ("Base", "mode"),
+                    ("Mode", "mode"),
+                    ("IfQuickConfig", "if_quick_config"),
+                ):
+                    if old in value["Info"]:
+                        metadata.pop(current, None)
+                value["info"] = metadata
+            if "Notify" in value:
+                value.pop("notify", None)
+        return super()._prepare_input(value)
+
+    class Action(ConfigGroup):
+        import_native: Trigger = trigger(timeout=300, description="导入原生配置")
+
+    action: Action = Field(default_factory=Action)
+
+    class InfoFields(UserEntry.Info):
+        config_path: Virtual[str] = None
+        name: Annotated[WindowsNameString, legacy(group="Info", name="Name")] = Field(
+            default_factory=lambda: "新账号", description="账号名称"
+        )
+        notes: Annotated[
+            str, legacy(group="Info", name="Notes"), ui(widget="textarea")
+        ] = Field(default_factory=lambda: "无", description="备注")
+        remained_day: Annotated[
+            int,
+            Field(ge=-1, le=9999),
+            none_as(-1),
+            legacy(group="Info", name="RemainedDay"),
+        ] = Field(default_factory=lambda: -1, description="剩余天数")
+        enabled: Annotated[bool, legacy(group="Info", name="Status")] = Field(
+            default_factory=lambda: True, description="是否启用"
+        )
+        id: Annotated[str, encrypted(), legacy(group="Info", name="Id")] = Field(
+            default_factory=lambda: "", description="账号ID"
+        )
+        password: Annotated[str, encrypted(), legacy(group="Info", name="Password")] = (
+            Field(default_factory=lambda: "", description="密码")
+        )
+        if_script_after_task: Annotated[
+            bool, legacy(group="Info", name="IfScriptAfterTask")
+        ] = Field(default_factory=lambda: False, description="是否在任务后执行脚本")
+        if_script_before_task: Annotated[
+            bool, legacy(group="Info", name="IfScriptBeforeTask")
+        ] = Field(default_factory=lambda: False, description="是否在任务前执行脚本")
+        script_after_task: Annotated[
+            FilePath, legacy(group="Info", name="ScriptAfterTask")
+        ] = Field(default_factory=lambda: None, description="任务后脚本路径")
+        script_before_task: Annotated[
+            FilePath, legacy(group="Info", name="ScriptBeforeTask")
+        ] = Field(default_factory=lambda: None, description="任务前脚本路径")
+        mode: Annotated[
             Literal["shared", "independent", "native"],
             legacy(
                 group="Info",
                 name="Mode",
                 convert=_utils_constants.normalize_base_source,
             ),
+            legacy(group="Info", name="Base"),
         ] = Field(
             default_factory=lambda: "shared",
             description="base 来源（shared=共享/independent=独立/native=原生）",
         )
-
-        Id: Annotated[str, encrypted()] = Field(
-            default_factory=lambda: "", description="账号ID"
+        if_quick_config: Annotated[bool, legacy(group="Info", name="IfQuickConfig")] = (
+            Field(default_factory=lambda: True, description="是否启用覆写常规配置")
         )
-
-        IfQuickConfig: bool = Field(
-            default_factory=lambda: True, description="是否启用覆写常规配置"
-        )
-
-        Password: Annotated[str, encrypted()] = Field(
-            default_factory=lambda: "", description="密码"
-        )
-
-        Resource: str = Field(
+        server: Annotated[str, legacy(group="Info", name="Resource")] = Field(
             default_factory=lambda: "官服",
             description="MaaEnd 启动服务器选项原值，官服为旧配置兼容值",
         )
-
-        SanityStrategy: Literal["MAS", "Native", "Inventory"] = Field(
+        sanity_strategy: Annotated[
+            Literal["MAS", "Native", "Inventory"],
+            legacy(group="Info", name="SanityStrategy"),
+        ] = Field(
             default="Inventory",
             description="协议空间策略：库存保持、指定任务或原生配置",
         )
-
-        SanityMode: Annotated[
+        sanity_mode: Annotated[
             UUID | str,
             ref(
                 "PlanConfig",
@@ -230,9 +289,9 @@ class MaaEndUserConfig(UserEntry):
                 entry_types=(MaaEndPlanConfig,),
                 display_field="Info.Name",
             ),
+            legacy(group="Info", name="SanityMode"),
         ] = Field(default_factory=lambda: "Fixed", description="理智任务配置模式")
-
-        AutoEssenceMode: Annotated[
+        auto_essence_mode: Annotated[
             UUID | str,
             ref(
                 "PlanConfig",
@@ -241,41 +300,32 @@ class MaaEndUserConfig(UserEntry):
                 entry_types=(MaaEndPlanConfig,),
                 display_field="Info.Name",
             ),
+            legacy(group="Info", name="AutoEssenceMode"),
         ] = Field(default_factory=lambda: "Fixed", description="基质刷取配置模式")
 
-    Info: InfoFields = Field(default_factory=InfoFields)
+    info: InfoFields = Field(default_factory=InfoFields)
 
-    class NotifyFields(ConfigGroup):
-        Enabled: bool = Field(default_factory=lambda: False, description="是否启用通知")
-
-        IfSendMail: bool = Field(
-            default_factory=lambda: False, description="是否发送邮件"
-        )
-
-        IfSendInventory: bool = Field(
-            default=False, description="是否推送本轮养成材料状态"
-        )
-
-        IfSendStatistic: bool = Field(
-            default_factory=lambda: False, description="是否发送统计信息"
-        )
-
-        IfServerChan: bool = Field(
-            default_factory=lambda: False, description="是否启用 Server 酱"
-        )
-
-        PushLogMode: Literal["关闭", "逐条", "汇总"] = Field(
+    class NotifyFields(UserEntry.Notify):
+        if_send_inventory: Annotated[
+            bool,
+            legacy(group="Notify", name="IfSendInventory"),
+            ui(visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(default=False, description="是否推送本轮养成材料状态")
+        if_send_statistic: Annotated[
+            bool,
+            legacy(group="Notify", name="IfSendStatistic"),
+            ui(visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(default_factory=lambda: False, description="是否发送统计信息")
+        push_log_mode: Annotated[
+            Literal["关闭", "逐条", "汇总"],
+            legacy(group="Notify", name="PushLogMode"),
+            ui(visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(
             default_factory=lambda: "汇总",
             description="任务报告节点详情的推送模式（log_box 采集的关键节点）： 关闭 = 不采集；逐条 = 采集并逐条带回时间戳；汇总 = 采集并按状态聚合",
         )
 
-        ServerChanKey: str = Field(
-            default_factory=lambda: "", description="Server 酱密钥"
-        )
-
-        ToAddress: str = Field(default_factory=lambda: "", description="收件地址")
-
-    Notify: NotifyFields = Field(default_factory=NotifyFields)
+    notify: NotifyFields = Field(default_factory=NotifyFields)
 
     class TaskFields(ConfigGroup):
         SupplyPlanLimits: JsonDictString = Field(
@@ -428,11 +478,13 @@ class MaaEndUserConfig(UserEntry):
         )
 
     Task: TaskFields = Field(default_factory=TaskFields)
-    Notify_CustomWebhooks: ConfigCollection[Webhook] = collection(Webhook)
+    custom_webhooks: Annotated[
+        ConfigCollection[Webhook], legacy(group="", name="Notify_CustomWebhooks")
+    ] = collection(Webhook)
     _maaend_crisis_drills_labels: dict[str, str] = PrivateAttr(default_factory=dict)
     _maaend_server_options: list[dict[str, str]] = PrivateAttr(default_factory=list)
 
-    @ui_visibility("Info.Resource")
+    @ui_visibility("info.server")
     def _login_server_visibility(self) -> UiVisibility:
         from .script import MaaEndConfig
 
@@ -463,18 +515,18 @@ class MaaEndUserConfig(UserEntry):
         if self._maaend_server_options:
             options = list(self._maaend_server_options)
             # 配置可先于本体升级或切换；未知旧值仍应原样展示和保存。
-            if self.Info.Resource not in {item["value"] for item in options}:
+            if self.info.server not in {item["value"] for item in options}:
                 options.insert(
-                    0, {"value": self.Info.Resource, "label": self.Info.Resource}
+                    0, {"value": self.info.server, "label": self.info.server}
                 )
-            for hint in hints.get("Info", ()):
-                if hint["field"] == "Resource":
+            for hint in hints.get("info", ()):
+                if hint["field"] == "server":
                     hint.update(component="select", options=options)
         return hints
 
     def get_effective_sanity_task_key(self) -> tuple[dict[str, Any], str]:
         """获取当前生效的完整 MaaEnd key。"""
-        mode = self.Info.SanityMode
+        mode = self.info.sanity_mode
         if mode == "Fixed":
             return (
                 normalize_maaend_plan_key(
@@ -493,7 +545,7 @@ class MaaEndUserConfig(UserEntry):
 
     def get_effective_essence_task_key(self) -> dict[str, Any] | None:
         """读取独立基质配置，计划表当天为协议空间时不执行基质。"""
-        mode = self.Info.AutoEssenceMode
+        mode = self.info.auto_essence_mode
         if mode == "Native":
             return None
         if mode == "Fixed":
@@ -512,8 +564,8 @@ class MaaEndUserConfig(UserEntry):
         key = plan.get_current_key()
         return key if key["SanityTaskType"] == "Essence" else None
 
-    def getTags(self) -> str:
-        """生成账号标签列表，返回JSON字符串格式的TagItem列表"""
+    def getTags(self) -> list[dict[str, str]]:
+        """生成账号摘要标签"""
         tags = []
         tags.append(
             {
@@ -523,17 +575,17 @@ class MaaEndUserConfig(UserEntry):
         )
         tags.append(_tag_proxy(self))
         tags.append(_tag_remained_days(self))
-        if not self.Info.IfQuickConfig:
+        if not self.info.if_quick_config:
             tags.append(_tag_notes(self))
-            return json.dumps(tags, ensure_ascii=False)
+            return tags
 
-        if self.Task.IfProtocolSpace and self.Info.SanityStrategy in (
+        if self.Task.IfProtocolSpace and self.info.sanity_strategy in (
             "Native",
             "Inventory",
         ):
             label = (
                 "库存目标"
-                if self.Info.SanityStrategy == "Inventory"
+                if self.info.sanity_strategy == "Inventory"
                 else "MaaEnd 原生策略"
             )
             tags.append({"text": f"协议空间：{label}", "color": "blue"})
@@ -565,7 +617,7 @@ class MaaEndUserConfig(UserEntry):
         if self.Task.IfAutoEssence:
             tags.append({"text": "基质刷取", "color": "blue"})
         tags.append(_tag_notes(self))
-        return json.dumps(tags, ensure_ascii=False)
+        return tags
 
     @classmethod
     def normalize_payload(cls, data):
@@ -592,30 +644,16 @@ class MaaEndUserConfig(UserEntry):
     async def _activate_from_payload(self, payload, *, regenerate_uuids=False):
         """先迁移历史载荷，再交给配置框架激活节点与嵌套集合。"""
         await super()._activate_from_payload(
-            type(self).normalize_payload(payload), regenerate_uuids=regenerate_uuids
+            type(self)._prepare_input(type(self).normalize_payload(payload)),
+            regenerate_uuids=regenerate_uuids,
         )
 
-    @virtual_field("Info.Tag")
-    def compute_Info_Tag(self):
+    @virtual_field("info.tags")
+    def compute_tags(self) -> list[TagItem]:
         try:
-            return self.getTags()
+            return [TagItem(**item) for item in self.getTags()]
         except Exception as exc:
-            return str(exc)
-
-    class Metadata(UserEntry.Info):
-        config_path: Virtual[str] = None  # pyright: ignore[reportIncompatibleVariableOverride]
-        name: Virtual[str] = None  # pyright: ignore[reportIncompatibleVariableOverride]
-        enabled: Virtual[bool] = None  # pyright: ignore[reportIncompatibleVariableOverride]
-
-    info: Metadata = Field(default_factory=Metadata)  # pyright: ignore[reportIncompatibleVariableOverride]
-
-    @virtual_field("info.name")
-    def plugin_name(self):
-        return self.Info.Name
-
-    @virtual_field("info.enabled")
-    def plugin_enabled(self):
-        return self.Info.Status
+            return [TagItem(text=str(exc), color="red")]
 
     @virtual_field("info.config_path")
     def plugin_config_path(self) -> str:
@@ -627,7 +665,7 @@ class MaaEndUserConfig(UserEntry):
         script = parent.parent if parent is not None else None
         if not isinstance(script, MaaEndConfig):
             return ""
-        if self.Info.Base == "native":
+        if self.info.mode == "native":
             return str(script.Info.Path / "config") if script.Info.Path else ""
-        owner = self.uid if self.Info.Base == "independent" else "Default"
+        owner = self.uid if self.info.mode == "independent" else "Default"
         return str(Config.data_path / str(script.uid) / str(owner) / "ConfigFile")

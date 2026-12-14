@@ -1,6 +1,5 @@
 """托管初始化时迁移启动方式，并在首次读取之前预热账号标签。"""
 
-import json
 from uuid import uuid4
 
 import pytest
@@ -95,9 +94,7 @@ async def test_collection_signal_preloads_before_reading_options(
         user = script.users[user_id]
         assert await group.drain(timeout=5)
         assert script.Game.LaunchMode == expected
-        assert "详细任务：测试关卡名称" in {
-            item["text"] for item in json.loads(user.Info.Tag)
-        }
+        assert "详细任务：测试关卡名称" in {item.text for item in user.info.tags}
         assert await service.get_options(str(script.uid)) == resources
     finally:
         await plugin.on_disable()

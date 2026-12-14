@@ -131,7 +131,7 @@ class MaaEndSessionMixin:
         self.prepared = False
         self.config_base = BASE_SHARED
         if self.cur_user_uid != "Default" and config is not None:
-            self.config_base = maaend_config_base(config.Info.Base)
+            self.config_base = maaend_config_base(config.info.mode)
         self.use_mas_config = self.config_base != BASE_NATIVE
         self.config_file_path = (
             maaend_mas_config_dir(
