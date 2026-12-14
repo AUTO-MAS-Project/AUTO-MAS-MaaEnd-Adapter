@@ -113,7 +113,8 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         self.temp_path: Path | None = None
         self.had_original_script_config = False
         self.prepared = False
-        self.has_proxy_run = False
+        self._updated_installations: set[Path] = set()
+        self._parent_started = False
         self._keep_last_game = False
         self.error_image_start_ns: int | None = None
         self.error_screenshot_paths: list[Path] = []
@@ -391,10 +392,6 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         logger.success(f"{self.script_info.info.script_id}已锁定, MAAEnd配置提取完成")
         self.prepared = True
 
-        failure = await self._prepare_game_update()
-        if failure is not None:
-            raise RuntimeError(failure)
-
     async def _recover_install_transactions(
         self, root_path: Path, script_config: MaaEndConfig
     ) -> None:
@@ -567,22 +564,8 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
                 "MXU 启动时将清除对应的待安装记录",
             )
 
-    async def _prepare_game_update(self) -> str | None:
-        """任务启动前接管终末地 PC 客户端更新。
-
-        更新对象是托管级的 Game.Path，多账号与重试轮次都只该检查一次，所以要赶在本轮
-        游戏被拉起来之前做完——那时才不存在覆盖正被占用文件的竞争。
-
-        跨脚本互斥不在这里做：add_task 按脚本粒度挡重复派发，多账号是同一脚本内的
-        账号集合，同一目录不会被两个脚本并发更新。
-
-        配置/查看会话只是打开 MaaEnd 的配置界面，不该被关掉正在运行的游戏、
-        再多等几 GB 的下载。
-
-        Returns:
-            str | None: 需要阻断本轮任务时返回给用户看的说明；None 表示可以继续。
-        """
-
+    async def _prepare_game_update(self, child) -> str | None:
+        """账号取得设备后，按本轮实际使用的安装目录检查更新。"""
         if self.task_info.mode != TaskMode.AUTO_PROXY:
             return None
         script_config = self.script_config
@@ -606,7 +589,14 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             # 改成模拟器后这个勾选会留着；静默跳过会被当成已生效，留一行可查的说明
             logger.info("终末地客户端更新仅支持 PC 控制器，当前控制器已跳过")
             return None
-        game_exe = Path(str(client_executable_path(script_config) or "").strip())
+        game_exe = Path(
+            str(
+                client_executable_path(child.user_config, device=child.device) or ""
+            ).strip()
+        )
+        installation = game_exe.resolve().parent
+        if installation in self._updated_installations:
+            return None
         if not game_exe.is_file():
             # 路径填错或客户端被移走时留一行可查的说明，别让这道门静默消失
             logger.info(f"未找到终末地客户端，本轮不检查更新: {game_exe}")
@@ -638,6 +628,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             await push_dispatch_log(self.script_info, result.message)
         if result.status == "NeedManualUpdate":
             return result.message
+        self._updated_installations.add(installation)
         return None
 
     def build_worker(self, user, config, *, device=None):
@@ -663,6 +654,9 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             if window is not None:
                 await self._skip_maintenance(child.user_info, window)
                 return
+            failure = await self._prepare_game_update(child)
+            if failure is not None:
+                raise RuntimeError(failure)
             user_config = child.user_config
             config_base = maaend_config_base(
                 user_config.Info.Base if user_config is not None else None
@@ -682,8 +676,12 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             await super().spawn(child)
         finally:
             if mode == TaskMode.AUTO_PROXY:
-                if child.game_start_attempted:
-                    self.has_proxy_run = True
+                if (
+                    child.game_start_attempted
+                    and child.device is not None
+                    and child.device is self.device
+                ):
+                    self._parent_started = True
                     self._keep_last_game = child.keeps_game_on_finish
                 # 执行器自持本轮的节点详情素材与诊断截图，收尾报告从这里取。
                 self._proxy_tasks[child.user_info.uid] = child
@@ -794,7 +792,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
                 # 只关闭本轮打开过的模拟器，并保留最后一个完成账号的游戏设置。
                 if (
                     not self._cloud_web
-                    and self.has_proxy_run
+                    and self._parent_started
                     and not self._keep_last_game
                 ):
                     await close_emulator(self, index=game_device_id(self.script_config))
