@@ -118,7 +118,13 @@ async def _build_task(
     config_manager._collections["games"] = games
     await games.activate()
     game_uid = games.add(
-        BoundaryGame, payload={"info": {"path": str(root / "Endfield.exe")}}
+        BoundaryGame,
+        payload={
+            "info": {
+                "type": "client" if controller.startswith("Win32") else "emulator",
+                "path": str(root / "Endfield.exe"),
+            }
+        },
     )
     await games.commit()
     game = games[game_uid]
@@ -222,10 +228,6 @@ def runtime(monkeypatch, installation):
     launch_pretasks = []
     process_managers = []
     start_game, close_game = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(
-        expander, "client_executable_path", lambda _: installation / "Endfield.exe"
-    )
-    monkeypatch.setattr(expander, "client_launcher_path", lambda _: None)
     monkeypatch.setattr(auto_proxy.AutoProxyTask, "_start_game", start_game)
     monkeypatch.setattr(
         auto_proxy.AutoProxyTask, "_capture_failure_shot", AsyncMock(return_value=None)
@@ -391,7 +393,7 @@ async def test_cloud_web_uses_a_bound_window_and_keeps_or_closes_its_shell(
     queue_before = queue_path.read_bytes()
     emulator = _bound_emulator(runner, monkeypatch)
     read_client = Mock(side_effect=AssertionError("CloudWeb 不读取本地客户端路径"))
-    monkeypatch.setattr(expander, "client_executable_path", read_client)
+    monkeypatch.setattr(auto_proxy, "client_executable_path", read_client)
 
     await asyncio.wait_for(runner.run(), timeout=5)
 
@@ -921,3 +923,70 @@ async def test_all_users_in_maintenance_leave_installation_untouched(
     runtime.start_game.assert_not_awaited()
     runtime.close_game.assert_not_awaited()
     notice.assert_awaited_once()
+
+
+async def test_validate_account_before_update_and_dispatch(installation, monkeypatch):
+    root = installation
+    runner = await _build_task(root, [{}])
+    _write_queue(root, runner)
+    script = runner.script_config
+    script.Game.LaunchMode = "MAS"
+    script.Game.IfAutoUpdate = True
+    await script.commit()
+    parent = runner.device
+    parent.control.config.info.launch_path = root / "missing" / "Launcher.exe"
+    await parent.control.config.commit()
+
+    games = config_manager.get_collection("games")
+    folder = root / "B"
+    folder.mkdir()
+    exe, launcher = folder / "Endfield.exe", folder / "Launcher.exe"
+    exe.touch()
+    launcher.touch()
+    uid = games.add(
+        BoundaryGame,
+        payload={
+            "info": {"type": "client", "path": str(exe), "launch_path": str(launcher)}
+        },
+    )
+    await games.commit()
+    game = games[uid]
+    device_uid = game.devices.add(GameDeviceEntry)
+    await game.devices.commit()
+    control = Mock(spec=GameControl)
+    control.config = game
+    control.is_running = AsyncMock(return_value=True)
+    independent = DeviceHandle(
+        control=control, ticket=TRIGGER_TICKET, device_uid=device_uid
+    )
+    account = next(script.users.values())
+    user = runner.script_info.user_list[0]
+    monkeypatch.setattr(runner, "_maintenance_window", AsyncMock(return_value=None))
+    monkeypatch.setattr(runner, "_restore_script_config_from_temp", AsyncMock())
+    update = AsyncMock(return_value=SimpleNamespace(status="UpToDate"))
+    monkeypatch.setattr(expander, "ensure_game_updated", update)
+    monkeypatch.setattr(expander, "point", Mock())
+    monkeypatch.setattr(expander, "game_update_result", Mock())
+    dispatch, failed = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(expander.UserExpander, "spawn", dispatch)
+    monkeypatch.setattr(runner, "record_user_state", failed)
+    try:
+        assert await runner.check() is None
+        await runner.spawn(runner.build_worker(user, account, device=parent))
+        assert "启动器路径无效" in failed.await_args.kwargs["reason"]
+        account.game.game_id = uid
+        await account.commit()
+        assert account.game.device_id == "-"
+        await runner.spawn(runner.build_worker(user, account, device=None))
+        assert "未选择游戏设备" in failed.await_args.kwargs["reason"]
+        update.assert_not_awaited()
+        dispatch.assert_not_awaited()
+        control.is_running.assert_not_awaited()
+        account.game.device_id = device_uid
+        await account.commit()
+        valid = runner.build_worker(user, account, device=independent)
+        await runner.spawn(valid)
+        assert update.await_args.args[0] == exe
+        dispatch.assert_awaited_once_with(valid)
+    finally:
+        runner._install_access.close()
