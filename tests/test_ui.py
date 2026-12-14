@@ -149,7 +149,10 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     user_ui = config_editor_context(user)
     assert user_ui.blocks is None
     assert user_ui.frontendSurfaces == {"user": user_mount}
-    assert user_ui.nativeSession == "config"
+    assert any(
+        hint["field"] == "edit_native" and hint["editable"]
+        for hint in user._get_ui_hints()["action"]
+    )
     assert [(pool.key, pool.kind) for pool in user_ui.backupTargets] == [
         ("mas", "user"),
         ("native", "script"),
@@ -219,14 +222,13 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
         assert plan.ALL.Key.SanityTaskType == "Essence"
         headers["X-Plugin-Ui-Activation"] = "stale"
         assert (await client.get(plan_url, headers=headers)).status_code == 409
-        for root in ("/api/scripts", prefix):
-            reply = await client.post(
-                f"{root}/maaend/options", json={"scriptId": str(script_id)}
-            )
-            assert reply.status_code == 200 and reply.json()["code"] != 200
+        reply = await client.post(
+            f"{prefix}/maaend/options", json={"scriptId": str(script_id)}
+        )
+        assert reply.status_code == 200 and reply.json()["code"] != 200
     api_paths = app.openapi()["paths"]
-    assert "/api/scripts/maaend/options" in api_paths
-    assert not any(path.startswith(prefix) for path in api_paths)
+    assert f"{prefix}/maaend/options" in api_paths
+    assert not any(path.startswith("/api/scripts/maaend") for path in api_paths)
     await adapter.on_disable()
 
 

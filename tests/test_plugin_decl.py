@@ -28,11 +28,9 @@ def test_decl_covers_three_modes_and_configs():
 
 
 def test_decl_declares_desktop_session_capability():
-    """分身能力按控制器协议声明，游戏类型也按控制器动态收窄。"""
+    """桌面分身检查仍由专项声明。"""
     decl = Plugin().decl
     assert decl.desktop_session_check is not None
-    assert decl.game_kind is not None
-    assert decl.game_kinds == ("emulator", "client")
 
 
 def test_script_config_keeps_execution_session_field():
@@ -49,11 +47,10 @@ def test_script_config_keeps_execution_session_field():
     assert reloaded.Run.ExecutionSession == "desktop"
 
 
-def test_decl_declares_maintenance_expander():
-    """手动「检查更新」走维护任务入口，声明里要指向迁移后的展开器。"""
-    from auto_mas_maaend_adapter.manual_update import EndfieldUpdateExpander
+def test_decl_uses_standard_expander():
+    from auto_mas_maaend_adapter.expander import MaaEndExpander
 
-    assert Plugin().decl.maintenance_expander is EndfieldUpdateExpander
+    assert Plugin().decl.expander_class is MaaEndExpander
 
 
 def test_decl_declares_restore_pools():
@@ -65,11 +62,11 @@ def test_decl_declares_restore_pools():
     assert list(pools) == RESTORE_POOLS
 
 
-def test_api_routes_keep_host_paths():
+def test_api_routes_use_plugin_namespace():
     paths = {route.path for route in Plugin().api_router.routes}
-    assert "/api/scripts/maaend/options" in paths
-    assert "/api/scripts/maaend/launcher-path" in paths
-    assert "/api/scripts/maaend/log-bundle" in paths
+    assert "/api/plugin/maaend_adapter/maaend/options" in paths
+    assert "/api/plugin/maaend_adapter/maaend/launcher-path" in paths
+    assert "/api/plugin/maaend_adapter/maaend/log-bundle" in paths
     assert not any("/backup/" in path for path in paths)
 
 
@@ -82,7 +79,9 @@ def test_maaend_options_keep_the_original_mcp_tool():
     tools = set(included_operations(app))
     tool_id = "get_maaend_options_api_scripts_maaend_options_post"
     assert {name for name in tools if "maaend" in name} == {tool_id}
-    operation = app.openapi()["paths"]["/api/scripts/maaend/options"]["post"]
+    operation = app.openapi()["paths"]["/api/plugin/maaend_adapter/maaend/options"][
+        "post"
+    ]
     assert operation["operationId"] == tool_id
     assert "controllerTypes" in operation["description"]
 
