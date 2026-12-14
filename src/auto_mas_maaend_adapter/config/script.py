@@ -25,7 +25,7 @@ from copy import deepcopy
 from pathlib import Path as NativePath
 from typing import Annotated, Any, ClassVar, Literal
 
-from auto_mas_core import DesktopSessionRunFields, GameBinding, ScriptEntry, ui
+from auto_mas_core import GameBinding, ScriptEntry, ui
 from auto_mas_core.host.config import (
     ConfigCollection,
     ConfigGroup,
@@ -203,7 +203,7 @@ class MaaEndConfig(ScriptEntry):
 
     Info: InfoFields = Field(default_factory=InfoFields)
 
-    class RunFields(DesktopSessionRunFields):
+    class RunFields(ConfigGroup):
         AccountSwitchMethod: Literal["MAS", "MAAEND"] = Field(
             default_factory=lambda: "MAAEND",
             description="账号切换方式（默认使用 MAAEND，MAS 为兼容入口）",
@@ -270,10 +270,11 @@ class MaaEndConfig(ScriptEntry):
         if isinstance(sub, dict) and "UserData" in sub:
             sub["users"] = sub.pop("UserData")
         run_data = data.get("Run")
-        if isinstance(run_data, dict):
-            # 分身会话偏好随配置保留；历史载荷缺字段或写了不认识的值时按 main 处理。
-            if run_data.get("ExecutionSession") not in ("main", "desktop"):
-                run_data["ExecutionSession"] = "main"
+        if isinstance(run_data, dict) and "ExecutionSession" in run_data:
+            legacy_session = run_data.pop("ExecutionSession")
+            if "execution_session" not in data:
+                target = "child_session" if legacy_session == "desktop" else "main"
+                data["execution_session"] = {"target": target}
         game_data = data.get("Game") if isinstance(data, dict) else None
         migrated = (
             isinstance(game_data, dict)

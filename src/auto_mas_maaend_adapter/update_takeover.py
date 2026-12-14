@@ -275,9 +275,7 @@ async def _run_update_session(
     with _prepare_session_config(config_path, keep_logs=keep_logs):
         try:
             launched_at = time.time()
-            await process_manager.open_process(
-                executable, cwd=root_path, retain_desktop_descendants=True
-            )
+            await process_manager.open_process(executable, cwd=root_path)
             if on_launched is not None:
                 on_launched()
             first_process = process_manager.launched_process

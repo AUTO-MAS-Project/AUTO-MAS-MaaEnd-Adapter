@@ -24,14 +24,17 @@ from functools import partial
 
 from auto_mas_core import (
     Config,
-    DesktopSessionCheckReason,
+    ExecutionSessionCheckReason,
     ScriptAdapterPlugin,
     ScriptEntry,
     ScriptTypeDecl,
     TaskMode,
     config_manager,
 )
-from auto_mas_core.adapters.script import DesktopSessionProbe
+from auto_mas_core.adapters.script import (
+    ExecutionSessionCheckContext,
+    ExecutionSessionProbe,
+)
 
 # 分辨率与显示模式读的是终末地 PC 客户端（Unity）写在注册表里的项。
 from auto_mas_core.host.task_maafw_game_resolution import (
@@ -70,10 +73,11 @@ def config_service() -> MaaEndConfigService:
     return _config_service
 
 
-def desktop_session_check(
-    config: ScriptEntry, elevated: bool
-) -> DesktopSessionCheckReason | DesktopSessionProbe:
-    """读取托管配置，再按 MaaEnd 实际声明的 Win32 协议检查分身能力。"""
+def execution_session_check(
+    config: ScriptEntry, context: ExecutionSessionCheckContext
+) -> ExecutionSessionCheckReason | ExecutionSessionProbe:
+    """读取托管配置，再按 MaaEnd 实际声明的 Win32 协议检查执行会话能力。"""
+    del context
     if not isinstance(config, MaaEndConfig):
         return "unsupported_config"
     path = config.Info.Path
@@ -81,7 +85,7 @@ def desktop_session_check(
     if path is None or not controller:
         return "unsupported_config"
 
-    def read_controller() -> DesktopSessionCheckReason | None:
+    def read_controller() -> ExecutionSessionCheckReason | None:
         try:
             protocol = load_maaend_controller_protocol(path, controller)
         except (OSError, KeyError, ValueError):
@@ -110,7 +114,7 @@ class Plugin(ScriptAdapterPlugin):
         prefetch_check=MaaEndExpander.check_prefetch,
         # 账号页沿用宿主通用 /api/scripts/backup/*，由声明找到备份池。
         restore_pools=tuple(RESTORE_POOLS),
-        desktop_session_check=desktop_session_check,
+        execution_session_check=execution_session_check,
         activity_game="endfield",
     )
 

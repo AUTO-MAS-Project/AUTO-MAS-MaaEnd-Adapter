@@ -170,17 +170,18 @@ def test_plan_payload_ignores_unknown_days_names():
 
 
 def test_script_payload_keeps_execution_session():
-    """分身会话偏好属于托管配置，迁移后要保留，不能顺手删掉。"""
+    """历史 Run.ExecutionSession 迁移为 execution_session.target。"""
     normalized = MaaEndConfig.normalize_payload(
         {"Run": {"ExecutionSession": "desktop", "HardTimeLimit": 30}}
     )
-    assert normalized["Run"]["ExecutionSession"] == "desktop"
+    assert normalized["execution_session"] == {"target": "child_session"}
+    assert "ExecutionSession" not in normalized["Run"]
     assert normalized["Run"]["HardTimeLimit"] == 30
 
 
 def test_script_payload_defaults_execution_session_to_main():
     """缺字段或写了不认识的值都按主会话处理。"""
     missing = MaaEndConfig.normalize_payload({"Run": {"HardTimeLimit": 30}})
-    assert missing["Run"]["ExecutionSession"] == "main"
+    assert "ExecutionSession" not in missing["Run"]
     unknown = MaaEndConfig.normalize_payload({"Run": {"ExecutionSession": "other"}})
-    assert unknown["Run"]["ExecutionSession"] == "main"
+    assert unknown["execution_session"] == {"target": "main"}

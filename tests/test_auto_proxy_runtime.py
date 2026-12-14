@@ -570,7 +570,7 @@ async def test_cloud_web_tracks_a_new_shell_and_keeps_it_for_login(
     assert program == root / "agent/go-service"
     assert args == ("--pretask", "LaunchCloudWeb")
     assert kwargs["cwd"] == root
-    assert kwargs["desktop_root_only"] and not kwargs["owned"]
+    assert not kwargs["owned"]
     cloud_window.close.assert_not_called()
     cloud_window.restore.assert_called_once()
 
