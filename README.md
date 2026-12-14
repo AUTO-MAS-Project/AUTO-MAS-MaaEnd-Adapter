@@ -1,16 +1,19 @@
 <!-- auto-mas:i18n
 {
   "display_name_i18n": {
+    "zh_TW": "MaaEnd 專項",
     "zh_CN": "MaaEnd 专项",
     "en": "MaaEnd Adapter",
     "ja": "MaaEnd アダプター"
   },
   "description_i18n": {
+    "zh_TW": "將 MaaEnd 接入 AUTO-MAS，用於託管《明日方舟：終末地》。",
     "zh_CN": "将 MaaEnd 接入 AUTO-MAS，用于托管《明日方舟：终末地》。",
     "en": "Integrates MaaEnd with AUTO-MAS to manage Arknights: Endfield tasks.",
     "ja": "MaaEnd を AUTO-MAS に連携し、『アークナイツ：エンドフィールド』のタスクを管理します。"
   },
   "tags_i18n": {
+    "zh_TW": ["專項適配","明日方舟：終末地"],
     "zh_CN": ["专项适配", "明日方舟：终末地"],
     "en": ["Script adapter", "Arknights: Endfield"],
     "ja": ["スクリプトアダプター", "アークナイツ：エンドフィールド"]
