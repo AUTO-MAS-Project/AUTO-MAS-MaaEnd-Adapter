@@ -535,6 +535,174 @@ async def test_host_source_failure_keeps_verified_install_without_leaking_or_fal
     assert all("fake-script" not in str(call) for call in p.notice.await_args_list)
 
 
+@pytest.fixture
+def staged_handoff(tmp_path, monkeypatch):
+    """Use a real installation and ZIP, with only release transport/Windows stubbed."""
+    import json
+    from zipfile import ZipFile
+
+    from auto_mas_maaend_adapter import expander
+
+    installer = script_update.script_install
+    root = tmp_path / "maaend"
+    for directory in ("agent", "config", "resource"):
+        (root / directory).mkdir(parents=True)
+    (root / "config" / "mxu-MaaEnd.json").write_text("{}", encoding="utf-8")
+
+    def executable(label):
+        header = bytearray(70)
+        header[:2] = b"MZ"
+        header[60:64] = (64).to_bytes(4, "little")
+        header[64:70] = b"PE\0\0" + (0x8664).to_bytes(2, "little")
+        return bytes(header) + label
+
+    def interface(version):
+        return json.dumps({"name": "MaaEnd", "version": version}).encode()
+
+    old = {
+        "MaaEnd.exe": executable(b"old"),
+        "interface.json": interface("3.1.0"),
+    }
+    for name, payload in old.items():
+        (root / name).write_bytes(payload)
+    installer._write_receipt(
+        root,
+        {name: hashlib.sha256(payload).hexdigest() for name, payload in old.items()},
+    )
+    receipt = installer.record_path(root, "installed.json")
+
+    candidate_dir = tmp_path / "candidate"
+    candidate_dir.mkdir()
+    archive = candidate_dir / "MaaEnd.zip"
+    next_exe = executable(b"new")
+    with ZipFile(archive, "w") as output:
+        output.writestr("MaaEnd.exe", next_exe)
+        output.writestr("interface.json", interface("3.2.0"))
+        output.writestr("resource/sample.json", "{}")
+        output.writestr("agent/sample.json", "{}")
+    prepare = AsyncMock(
+        return_value=script_update.PreparedUpdate(
+            root,
+            script_update.read_install(root),
+            Version("3.2.0"),
+            "x86_64",
+            archive,
+            archive.stat().st_size,
+            hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "full",
+        )
+    )
+    monkeypatch.setattr(script_update, "prepare_update", prepare)
+    monkeypatch.setattr(script_update, "assert_idle", lambda _: None)
+    monkeypatch.setattr(script_update, "refresh_merged_pipelines", lambda *_: None)
+    monkeypatch.setattr(
+        MaaEndExpander, "_maintenance_window", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(MaaEndExpander, "_refresh_after_program_install", AsyncMock())
+    monkeypatch.setattr(expander, "load_maaend_controller_protocol", lambda *_: "Win32")
+    monkeypatch.setattr(expander.Publisher, "send", AsyncMock())
+    return SimpleNamespace(
+        root=root,
+        workspace=installer.workspace(root),
+        old=old,
+        next_exe=next_exe,
+        receipt=receipt,
+        prepare=prepare,
+    )
+
+
+@pytest.mark.parametrize(
+    "fault", ["no-journal", "corrupt-journal", "missing-journal-with-backup", "cancel"]
+)
+async def test_host_handoff_settles_only_inert_ready_staging(
+    staged_handoff, monkeypatch, fault
+):
+    import asyncio
+    import threading
+
+    from app.core import Config
+
+    from auto_mas_maaend_adapter.plugin import Plugin
+
+    p = staged_handoff
+    installer = script_update.script_install
+    _host_task, entry, settings, script = await _real_task(
+        p, monkeypatch, "", "", "full"
+    )
+    original_receipt = p.receipt.read_bytes()
+    ready = p.workspace / "ready"
+    journal = p.workspace / "transaction.json"
+    previous = p.workspace / "previous"
+    writing = asyncio.Event()
+    unblocked = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def fail_first_journal(directory, state, filename="transaction.json"):
+        assert directory == p.workspace and filename == journal.name
+        assert "phase" not in state and installer.has_installation_access(p.root)
+        assert (ready / "MaaEnd.exe").read_bytes() == p.next_exe
+        assert not journal.exists() and not previous.exists()
+        if fault == "corrupt-journal":
+            journal.write_text("{", encoding="utf-8")
+        if fault == "cancel":
+            loop.call_soon_threadsafe(writing.set)
+            assert unblocked.wait(timeout=10)
+        raise OSError("simulated failure at the first journal write")
+
+    monkeypatch.setattr(installer, "_write_state", fail_first_journal)
+    hook = Plugin.decl.execution_session_prepare
+    if fault == "cancel":
+        run = asyncio.create_task(hook(script, entry))
+        try:
+            await asyncio.wait_for(writing.wait(), timeout=10)
+        finally:
+            run.cancel()
+            unblocked.set()
+            with pytest.raises(asyncio.CancelledError):
+                await run
+        assert ready.is_dir() and not journal.exists() and not previous.exists()
+    elif fault == "missing-journal-with-backup":
+        ready.mkdir(parents=True)
+        previous.mkdir()
+        backup = previous / "backup.txt"
+        backup.write_bytes(b"keep this backup")
+        with pytest.raises(installer.InstallUnsafeError):
+            await hook(script, entry)
+        assert ready.is_dir() and not journal.exists()
+        assert backup.read_bytes() == b"keep this backup"
+        p.prepare.assert_not_awaited()
+    elif fault == "corrupt-journal":
+        with pytest.raises(installer.InstallUnsafeError):
+            await hook(script, entry)
+        assert journal.read_text(encoding="utf-8") == "{"
+        assert ready.is_dir() and not previous.exists()
+    else:
+        await hook(script, entry)
+        assert "沿用检查通过" in script.current.log
+        _worker_task, worker = await _worker_inputs(
+            p, entry, settings, script, monkeypatch
+        )
+        with monkeypatch.context() as worker_config:
+            worker_config.setattr(
+                Config, "data_path", Config.data_path / str(entry.uid)
+            )
+            try:
+                assert await worker.check() is None
+            finally:
+                worker._install_access.close()
+        assert not ready.exists() and not (p.workspace / "package").exists()
+        assert not journal.exists() and not previous.exists()
+        p.prepare.assert_awaited_once()
+
+    assert not installer.has_installation_access(p.root)
+    assert script_update.read_install(p.root) == (Version("3.1.0"), "x86_64")
+    assert all(
+        (p.root / name).read_bytes() == payload for name, payload in p.old.items()
+    )
+    assert p.receipt.read_bytes() == original_receipt
+    assert installer.verify_installed_files(p.root, threading.Event())
+
+
 async def test_cancel_host_update_releases_install_after_stopping_write(
     host_update, monkeypatch
 ):
