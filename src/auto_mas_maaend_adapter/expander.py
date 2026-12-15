@@ -24,7 +24,7 @@ from functools import partial
 from pathlib import Path
 from time import time_ns
 
-from auto_mas_core import TaskMode, UserExpander
+from auto_mas_core import TaskMode, TaskUserItem, UserExpander
 from auto_mas_core.adapters.script import game_update_result, point
 from auto_mas_core.devices.task import game_device_id
 from auto_mas_core.execution_session import is_worker
@@ -80,6 +80,9 @@ from .tools.update import ensure_game_updated
 logger = get_logger("MaaEnd 调度器")
 # 上游启动任务只按窗口类查已有外壳，同一时刻只派发一路云网页托管。
 _CLOUD_WEB_RUN_LOCK = asyncio.Lock()
+_CLOUD_WEB_SINGLE_ACCOUNT = (
+    "云终末地网页端使用壳窗口当前登录的账号，请只选择一个账号运行"
+)
 
 _SUPPORTED_MODES = (
     TaskMode.AUTO_PROXY,
@@ -126,6 +129,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
         self._maintenance_skipped: set[str] = set()
         self._maintenance_until: dict[str, datetime] = {}
         self._maintenance_only = False
+        self._cloud_web_users: tuple[TaskUserItem, ...] | None = None
         # 配置/查看会话要留到 finish() 再决定是否保留 GUI 写回，这里记住最后跑的那个。
         self._active_config_task = None
         # 本轮跑过的自动代理执行器，按账号运行节点索引，收尾报告从它们取节点详情。
@@ -248,9 +252,55 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
             return
         if self.task_info.mode == TaskMode.AUTO_PROXY and self._cloud_web:
             async with _CLOUD_WEB_RUN_LOCK:
+                users = tuple(self.script_info.users.values())
+                if self.account_scope is not None and len(users) > 1:
+                    self._cloud_web_users = await self._select_cloud_web_users(users)
+                    if self._maintenance_only:
+                        return
                 await super().main_task()
             return
         await super().main_task()
+
+    async def _select_cloud_web_users(
+        self, users: tuple[TaskUserItem, ...]
+    ) -> tuple[TaskUserItem, ...]:
+        """分身只按本轮租约逐个预检；任何账号启动前冻结至多一个准入项。"""
+        assert self.account_scope is not None
+        self.report_account_admission(False)
+        eligible = []
+        windows = {}
+        for user in users:
+            async with self.account_scope(user) as entry:
+                if entry is None:
+                    await self.record_user_state(
+                        user, status="异常", reason="用户配置已删除或替换"
+                    )
+                    continue
+                if not self.can_run_user(entry):
+                    await self.record_user_state(
+                        user, status="跳过", reason="用户已禁用或剩余天数不足"
+                    )
+                    continue
+                game = self.maintenance_game(entry)
+                if game is not None and game not in windows:
+                    windows[game] = await self._maintenance_window(entry)
+                eligible.append((user, windows.get(game)))
+
+        if eligible and all(window is not None for _, window in eligible):
+            for user, window in eligible:
+                await self._skip_maintenance(user, window)
+            self._maintenance_only = True
+            await self.notify_maintenance()
+            return ()
+        if len(eligible) > 1:
+            raise ValueError(_CLOUD_WEB_SINGLE_ACCOUNT)
+        return tuple(user for user, _ in eligible)
+
+    async def dispatch_users(self, users: tuple[TaskUserItem, ...]) -> None:
+        # 按预检名单重新借用账号，仍由通用派发在实际租约内复核启用状态。
+        if self._cloud_web_users is not None:
+            users = self._cloud_web_users
+        await super().dispatch_users(users)
 
     @property
     def _manual_update(self) -> bool:
@@ -408,7 +458,7 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
                 and self.can_run_user(entry)
             ]
             if len(runnable_users) > 1:
-                return "云终末地网页端使用壳窗口当前登录的账号，请只选择一个账号运行"
+                return _CLOUD_WEB_SINGLE_ACCOUNT
 
         if (
             mode == TaskMode.AUTO_PROXY

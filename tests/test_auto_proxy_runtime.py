@@ -430,6 +430,126 @@ async def test_cloud_web_uses_a_bound_window_and_keeps_or_closes_its_shell(
         )
 
 
+@pytest.mark.parametrize(
+    ("eligibility", "expected", "maintenance"),
+    [
+        ([(True, 1), (True, 1)], (), False),
+        ([(True, 1)], ("账号 1",), False),
+        ([(False, 3), (True, 0), (True, 1)], ("账号 3",), False),
+        ([(True, 1), (True, 1)], (), True),
+    ],
+)
+async def test_cloud_web_desktop_worker_admission_from_account_leases(
+    cloud_web_installation,
+    runtime,
+    cloud_window,
+    monkeypatch,
+    eligibility,
+    expected,
+    maintenance,
+):
+    from app.execution_session import mirror
+    from app.execution_session.remote_runner import (
+        RemoteL3Runner,
+        project_worker_script,
+    )
+    from app.execution_session.rpc_bridge import Accounts
+
+    root = cloud_web_installation
+    main = await _build_task(
+        root,
+        [
+            {"Info": {"Status": enabled, "RemainedDay": days, "IfQuickConfig": False}}
+            for enabled, days in eligibility
+        ],
+        controller="CloudWeb",
+    )
+    native_path = _write_queue(root, main, ("AutoEssence",))
+    original = native_path.read_bytes()
+    # One configured but not selected account must not participate.
+    unselected = main.script_config.users.add(MaaEndUserConfig)
+    await main.script_config.users.commit()
+
+    settings = project_worker_script(main.script_config)
+    child_config = MaaEndConfig.build(uid=main.script_config.uid, payload=settings)
+    await child_config.activate()
+    child_task, child_script = await mirror.restore(mirror.snapshot(main.script_info))
+    assert not child_config.users
+    child = expander.MaaEndExpander(child_script, child_config)
+    child.history = TaskHistorySession(child_task)
+    monkeypatch.setattr(expander.Notify, "user_statistic_targets", lambda _: ())
+    monkeypatch.setattr(expander.Publisher, "send", AsyncMock())
+    if maintenance:
+        now = datetime.now().astimezone()
+        expander.GameMaintenance.get_active.return_value = MaintenanceWindow(
+            now - timedelta(minutes=1), now + timedelta(minutes=10)
+        )
+
+    host = RemoteL3Runner(main.script_info, main.script_config)
+    first_user = child_script.user_list[0]
+    busy = str(first_user.uid)
+    first_attempt = True
+    requested = []
+    late_enable = not eligibility[0][0]
+
+    async def call(method, **data):
+        nonlocal first_attempt
+        if method == "try_user":
+            requested.append(data["uid"])
+            if data["uid"] == busy and first_attempt:
+                first_attempt = False
+                return "busy"
+        assert method not in {"try_group", "acquire_user_game"}
+        result = await host.dispatch(method, data)
+        assert len(host._held) <= 1
+        if late_enable and method == "release_user" and data["uid"] == busy:
+            # Simulate a user enabling a row again after its preflight lease.
+            entry = main.script_config.users[first_user.info.user_id]
+            entry.Info.Status = True
+            await entry.commit()
+        return result
+
+    account = Accounts(
+        SimpleNamespace(call=call, statistics=set()),
+        MaaEndUserConfig,
+        None,
+        script_entry=child_config,
+    )
+    child.account_scope = account.open
+    child.account_game_scope = account.game
+
+    await asyncio.wait_for(child.run(), timeout=5)
+
+    assert requested.count(busy) >= 2
+    assert set(requested) == {str(user.uid) for user in child_script.user_list}
+    assert not main.script_config.users[unselected].is_locked
+    if late_enable:
+        assert main.script_config.users[first_user.info.user_id].Info.Status
+        assert requested.count(busy) == 2  # busy, then preflight; never dispatch it
+    assert not host._held and not host.games.tickets and not child_config.users
+    assert native_path.read_bytes() == original
+    assert (
+        tuple(user.name for user in child_script.user_list if user.status == "完成")
+        == expected
+    )
+    assert len(runtime.launches) == cloud_window.bind.call_count == len(expected)
+    if len(eligibility) == 2 and not maintenance:
+        assert "只选择一个账号" in str(child.error)
+        assert child_script._plugin_has_admitted_user is False
+    elif maintenance:
+        assert child.error is None and child_script.status == "跳过"
+        assert all(user.status == "跳过" for user in child_script.user_list)
+    else:
+        assert child.error is None
+        assert all(
+            user.status == "跳过"
+            for user, (enabled, days) in zip(
+                child_script.user_list, eligibility, strict=True
+            )
+            if not enabled or not days
+        )
+
+
 async def test_cloud_web_rejects_another_shell_opened_after_binding(
     cloud_web_installation, runtime, cloud_window, monkeypatch
 ):
