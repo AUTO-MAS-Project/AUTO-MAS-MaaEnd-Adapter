@@ -360,6 +360,8 @@ async def prepare_update(
                 proxy=proxy,
                 downloader=downloader,
                 source=source,
+                # Reuse only the official artifact matching this exact release.
+                content_hash=digest if source == "GitHub" else None,
                 progress=progress,
             )
     except asyncio.CancelledError:

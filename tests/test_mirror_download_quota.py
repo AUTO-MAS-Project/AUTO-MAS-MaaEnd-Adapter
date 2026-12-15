@@ -394,6 +394,9 @@ async def test_remote_update_keeps_host_source_and_worker_only_verifies(
     if source:
         p.transfer.assert_awaited_once()
         assert p.transfer.await_args.kwargs["source"] == source
+        assert p.transfer.await_args.kwargs["content_hash"] == (
+            DIGEST if source == "GitHub" else None
+        )
     else:
         p.transfer.assert_not_awaited()
 
