@@ -23,7 +23,10 @@ from app.task.history_core import TaskHistorySession
 from app.utils import MAAEND_TASKS, UTC4
 from app.utils.common.io import (
     commit_native_config_snapshot,
+    dir_fingerprint,
     mark_native_config_injected,
+    read_native_config_snapshot,
+    recover_native_config,
 )
 from pydantic import Field
 
@@ -1237,3 +1240,56 @@ async def test_failed_game_update_only_blocks_shared_directory(
         assert call.kwargs["status"] == "异常"
         assert ("写入失败" if broken else "请手动更新") in call.kwargs["reason"]
     dispatch.assert_awaited_once_with(worker)
+
+
+async def test_pending_injected_is_recorded_before_swap_for_crash_recovery(
+    installation, monkeypatch
+):
+    """换入前须先写入 pending_injected，确保 swap_in_dir 返回后、记 injected 前崩溃也能恢复。"""
+
+    runner = await _build_task(
+        installation, [{"Info": {"IfQuickConfig": False, "Base": "shared"}}]
+    )
+    native_path = _write_queue(
+        installation, runner, ("ProtocolSpace",), use_native=True
+    )
+    _write_queue(installation, runner, ("AutoEssence",), use_native=False)
+    original_config = native_path.read_bytes()
+
+    script_id = runner.script_info.script_id
+    snapshot = Path("data") / script_id / "Temp"
+    assert commit_native_config_snapshot(
+        snapshot, native_path.parent, script_id=script_id
+    )
+
+    user = runner.script_info.user_list[0]
+    account = next(iter(runner.script_config.users.values()))
+    worker = runner.build_worker(user, account, device=runner.device)
+    worker.cur_user_item = user
+    worker.cur_user_config = account
+    worker.cur_user_uid = user.user_id
+    worker.maaend_process_manager = SimpleNamespace(kill=AsyncMock())
+    worker.maaend_exe_path = installation / "MaaEnd.exe"
+    worker.maaend_set_path = native_path.parent
+    monkeypatch.setattr(
+        auto_proxy.process, "kill_process", AsyncMock(return_value=True)
+    )
+
+    def crash_before_mark(*_args, **_kwargs):
+        raise RuntimeError("simulated crash after swap_in_dir returned")
+
+    monkeypatch.setattr(auto_proxy._utils_io, "mark_native_config_injected", crash_before_mark)
+    with pytest.raises(RuntimeError, match="simulated crash after swap_in_dir returned"):
+        await worker.set_maaend(None)
+
+    state = read_native_config_snapshot(snapshot, expected_script_id=script_id)
+    assert state is not None
+    assert state.injected is None
+    assert state.pending_injected == dir_fingerprint(native_path.parent)
+    assert native_path.read_bytes() != original_config
+
+    assert (
+        recover_native_config(snapshot, native_path.parent, expected_script_id=script_id)
+        == "restored"
+    )
+    assert native_path.read_bytes() == original_config
