@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
-import { BasicInfoBlock, ConfigSourceBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
+import { BasicInfoBlock, ConfigSourceBlock, GameBindingBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
 import { ImportOutlined } from '@ant-design/icons-vue'
 import { FieldLabelWithHint, SectionCard, SwitchTile } from '@auto-mas/ui'
 import ConfigField from '../script/ConfigField.vue'
@@ -252,6 +252,8 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
 <template>
   <div class="maaend-page">
     <BasicInfoBlock :panel="panel" :extra-fields="extraFields" />
+
+    <GameBindingBlock v-if="!cloudWeb" :panel="panel" />
 
     <a-form layout="vertical" :colon="false" class="maaend-config-source">
       <ConfigSourceBlock

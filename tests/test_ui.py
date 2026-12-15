@@ -1,5 +1,6 @@
 """托管、账号和计划编辑器的宿主契约。"""
 
+import json
 from email import message_from_bytes
 from pathlib import Path
 from shutil import copy2, copytree
@@ -26,7 +27,7 @@ MODULE = "auto_mas_maaend_adapter"
 SOURCE = Path(__file__).resolve().parents[1]
 PACKAGE = SOURCE / "src" / MODULE
 PAGES = {"script", "user", "plan"}
-LOCALES = ("zh-CN", "en-US", "ja-JP")
+LOCALES = ("zh-CN", "zh-TW", "en-US", "ja-JP", "de-DE", "sv-SE")
 
 
 def frontend_mount():
@@ -90,7 +91,19 @@ async def test_built_panels_served_for_native_mount(monkeypatch, tmp_path):
             assert css_resp.headers["Content-Type"].startswith("text/css")
             assert css_resp.headers["X-Content-Type-Options"] == "nosniff"
 
-    for filename in ("zh_CN.json", "en.json", "ja.json"):
+    catalogs = [
+        json.loads((PACKAGE / "i18n" / f"{locale}.json").read_text(encoding="utf-8"))
+        for locale in LOCALES
+    ]
+    assert all(catalog.keys() == catalogs[0].keys() for catalog in catalogs[1:])
+    for filename in (
+        "zh_CN.json",
+        "zh_TW.json",
+        "en.json",
+        "ja.json",
+        "de_DE.json",
+        "sv_SE.json",
+    ):
         (tmp_path / filename).write_text('{"core.test": "host"}', encoding="utf-8")
     manager = I18nManager(tmp_path)
     manager.set_package_roots({NAME: PACKAGE})
