@@ -270,11 +270,9 @@ class MaaEndConfig(ScriptEntry):
         if isinstance(sub, dict) and "UserData" in sub:
             sub["users"] = sub.pop("UserData")
         run_data = data.get("Run")
-        if isinstance(run_data, dict) and "ExecutionSession" in run_data:
-            legacy_session = run_data.pop("ExecutionSession")
-            if "execution_session" not in data:
-                target = "child_session" if legacy_session == "desktop" else "main"
-                data["execution_session"] = {"target": target}
+        if isinstance(run_data, dict):
+            # 旧字段可能为降级保留；是否进入分身由宿主按当前 Targets 迁移。
+            run_data.pop("ExecutionSession", None)
         game_data = data.get("Game") if isinstance(data, dict) else None
         migrated = (
             isinstance(game_data, dict)

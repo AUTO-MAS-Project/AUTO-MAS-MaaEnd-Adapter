@@ -35,7 +35,8 @@ MaaEnd 是《明日方舟：终末地》的 MaaFramework PI V2 项目，外置�
 - 备份恢复：MAS 账号配置与 MaaEnd 原生 `config/` 的归档、预览、恢复。
 - 运行：日志采集、失败截图、通知、奖励与库存统计。
 - 桌面分身：Win32 控制器的托管可保存「单独启动时使用的 Windows 会话」
-  （`Run.ExecutionSession` 取 `main` / `desktop`），队列仍按整条派发。
+  （`execution_session.target` 取 `main` / `child_session`），队列仍按整条派发。
+  历史会话配置由宿主迁移，托管模型不以旧 `Run.ExecutionSession` 覆盖当前选择。
 
 ## 环境
 
