@@ -74,7 +74,7 @@ from .tools import endfield_launcher as _service_endfield_launcher
 from .tools import script_update
 from .tools.backup_archive import archive_native_backup
 from .tools.cloud_shell import CLOUD_SHELL_EXE
-from .tools.managed_recovery import MaaEndInstallAdapter
+from .tools.managed_recovery import MaaEndInstallAdapter, discard_uncommitted_staging
 from .tools.update import ensure_game_updated
 
 logger = get_logger("MaaEnd 调度器")
@@ -197,6 +197,11 @@ class MaaEndExpander(UserExpander[MaaEndConfig]):
                     root, config, host_preparation=True
                 )
                 await script_update.confirm_current_install(root)
+                # 本轮写事务前失败可能留下暂存；在主端锁内，只清理无日志
+                # 和无切换备份的暂存，不把已开始的事务交给分身处理。
+                await script_install.run_worker(
+                    discard_uncommitted_staging, root, True, False
+                )
         except FluxdownCancelUnconfirmed:
             # Keep the scheduler's special cancellation handling, without URL details.
             raise FluxdownCancelUnconfirmed("MaaEnd 更新下载尚未确认停止") from None
