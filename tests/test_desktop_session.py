@@ -8,11 +8,11 @@ import pytest
 from app.api.scripts.management import ScriptGetIn, get_script
 from app.config import ConfigCollection
 from app.core import Config, Plugin
-from app.core.desktop_session.lifecycle import task_unavailable_reason
+from app.execution_session.temporary import query_task_reason
 from app.models.config import PluginRecord
 from app.plugin.calls import CallGate
 from app.utils import process as process_api
-from app.utils.common.process import operations, session
+from app.utils.common.process import operations
 
 from auto_mas_maaend_adapter import plugin as maaend_plugin
 from auto_mas_maaend_adapter.tools.update.checks import _release_install_dir
@@ -54,6 +54,7 @@ async def test_script_detail_reads_controller_off_event_loop(
         info={"plugin_name": "maaend_adapter", "state": "enabled"}
     )
     await record.activate()
+    record._plugin_cls = maaend_plugin.Plugin
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
     monkeypatch.setattr(Plugin, "script_types", {record.uid: decl})
@@ -74,7 +75,7 @@ async def test_script_detail_reads_controller_off_event_loop(
     assert item.desktopSessionSupported is supported
     assert item.desktopSessionReason == (None if supported else "unsupported_config")
     assert reads and caller not in reads
-    assert task_unavailable_reason(scripts[script_id]) == item.desktopSessionReason
+    assert await query_task_reason(scripts[script_id]) == item.desktopSessionReason
 
 
 async def test_update_leaves_other_session_process_and_installation_alone(
@@ -90,15 +91,10 @@ async def test_update_leaves_other_session_process_and_installation_alone(
     )
     kill = AsyncMock()
     monkeypatch.setattr(process_api, "kill_process", kill)
-    token = session.desktop_process_target.set(
-        session.DesktopProcessTarget(7, tmp_path, tmp_path)
-    )
-    try:
-        assert await _release_install_dir(game) is not None
-        other_installation = tmp_path / "other" / game.name
-        assert await _release_install_dir(other_installation) is None
-        info["exe"] = None
-        assert await _release_install_dir(game) is not None
-        kill.assert_not_awaited()
-    finally:
-        session.desktop_process_target.reset(token)
+    monkeypatch.setattr(operations, "restricted_session", lambda: 7)
+    assert await _release_install_dir(game) is not None
+    other_installation = tmp_path / "other" / game.name
+    assert await _release_install_dir(other_installation) is None
+    info["exe"] = None
+    assert await _release_install_dir(game) is not None
+    kill.assert_not_awaited()
