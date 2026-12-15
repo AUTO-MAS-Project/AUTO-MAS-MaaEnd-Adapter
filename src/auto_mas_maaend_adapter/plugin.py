@@ -115,6 +115,7 @@ class Plugin(ScriptAdapterPlugin):
         # 账号页沿用宿主通用 /api/scripts/backup/*，由声明找到备份池。
         restore_pools=tuple(RESTORE_POOLS),
         execution_session_check=execution_session_check,
+        execution_session_prepare=MaaEndExpander.prepare_execution_session,
         activity_game="endfield",
     )
 
