@@ -1293,3 +1293,59 @@ async def test_pending_injected_is_recorded_before_swap_for_crash_recovery(
         == "restored"
     )
     assert native_path.read_bytes() == original_config
+
+
+async def test_native_base_does_not_record_baseline_as_pending_injected(
+    installation, monkeypatch
+):
+    """原生模式来源与基线指纹一致时，不得记为 pending_injected，中断恢复不应重换原目录。"""
+
+    runner = await _build_task(
+        installation, [{"Info": {"IfQuickConfig": False, "Base": "native"}}]
+    )
+    native_path = _write_queue(
+        installation, runner, ("ProtocolSpace",), use_native=True
+    )
+    original_config = native_path.read_bytes()
+
+    script_id = runner.script_info.script_id
+    snapshot = Path("data") / script_id / "Temp"
+    assert commit_native_config_snapshot(
+        snapshot, native_path.parent, script_id=script_id
+    )
+
+    user = runner.script_info.user_list[0]
+    account = next(iter(runner.script_config.users.values()))
+    worker = runner.build_worker(user, account, device=runner.device)
+    worker.cur_user_item = user
+    worker.cur_user_config = account
+    worker.cur_user_uid = user.user_id
+    worker.maaend_process_manager = SimpleNamespace(kill=AsyncMock())
+    worker.maaend_exe_path = installation / "MaaEnd.exe"
+    worker.maaend_set_path = native_path.parent
+    monkeypatch.setattr(
+        auto_proxy.process, "kill_process", AsyncMock(return_value=True)
+    )
+
+    def crash_before_swap(*_args, **_kwargs):
+        raise RuntimeError("simulated crash before swap_in_dir")
+
+    monkeypatch.setattr(auto_proxy._utils_io, "swap_in_dir", crash_before_swap)
+    with pytest.raises(RuntimeError, match="simulated crash before swap_in_dir"):
+        await worker.set_maaend(None)
+
+    state = read_native_config_snapshot(snapshot, expected_script_id=script_id)
+    assert state is not None
+    assert state.injected is None
+    assert state.pending_injected is None
+
+    # 恢复时原配置未变，不得触发 swap_in_dir 重换整目录。
+    def fail_reswap(*_args, **_kwargs):
+        raise AssertionError("should not re-swap native dir")
+
+    monkeypatch.setattr("app.utils.common.io.swap_in_dir", fail_reswap)
+    assert (
+        recover_native_config(snapshot, native_path.parent, expected_script_id=script_id)
+        == "intact"
+    )
+    assert native_path.read_bytes() == original_config

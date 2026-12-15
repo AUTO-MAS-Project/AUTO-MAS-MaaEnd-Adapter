@@ -2789,14 +2789,16 @@ class AutoProxyTask(AutoProxyWorker):
             snapshot_path, expected_script_id=self.script_info.script_id
         )
         if snapshot_state is not None:
-            _utils_io.write_native_config_snapshot(
-                snapshot_path,
-                script_id=snapshot_state.script_id,
-                original_exists=snapshot_state.original_exists,
-                baseline=snapshot_state.baseline,
-                injected=snapshot_state.injected,
-                pending_injected=_utils_io.dir_fingerprint(maaend_config_path),
-            )
+            pending_fp = _utils_io.dir_fingerprint(maaend_config_path)
+            if pending_fp != snapshot_state.baseline:
+                _utils_io.write_native_config_snapshot(
+                    snapshot_path,
+                    script_id=snapshot_state.script_id,
+                    original_exists=snapshot_state.original_exists,
+                    baseline=snapshot_state.baseline,
+                    injected=snapshot_state.injected,
+                    pending_injected=pending_fp,
+                )
         _utils_io.swap_in_dir(maaend_config_path, self.maaend_set_path)
         _utils_io.mark_native_config_injected(
             snapshot_path,
