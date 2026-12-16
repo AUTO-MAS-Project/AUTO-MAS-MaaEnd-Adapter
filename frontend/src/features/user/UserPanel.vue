@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
-import { BasicInfoBlock, ConfigSourceBlock, GameBindingBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
+import { type BasicInfoExtraField, BasicInfoBlock, ConfigSourceBlock, GameBindingBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
 import { ImportOutlined } from '@ant-design/icons-vue'
 import { FieldLabelWithHint, SectionCard, SwitchTile } from '@auto-mas/ui'
 import ConfigField from '../script/ConfigField.vue'
@@ -79,7 +79,7 @@ const dailyOnce = computed(() => dailyState.value.tasks)
 const dailyChoices = computed(() =>
   choices([...new Set([...dailyTasks, ...dailyOnce.value])].filter(canConfigureTask), t)
 )
-const extraFields = computed(() => {
+const extraFields = computed<BasicInfoExtraField[]>(() => {
   const fields = [
     {
       field: 'id',

@@ -45,10 +45,10 @@ function modeOptions(field: ModeField) {
   const hint = props.panel.groups.value
     .find(group => group.name === 'info')
     ?.hints.find(item => 'field' in item && item.field === field)
-  const options = hint && 'options' in hint && Array.isArray(hint.options) ? hint.options : undefined
-  return options?.map(({ value, label }: { value: string; label?: string }) => ({
-    value,
-    label: label ?? props.t(value),
+  const options = hint?.options
+  return options?.map(({ value, label }) => ({
+    value: String(value),
+    label: label ?? props.t(String(value)),
   })) ?? choices(field === 'sanity_mode' ? ['Fixed'] : ['Fixed', 'Native'], props.t)
 }
 
