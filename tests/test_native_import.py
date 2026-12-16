@@ -55,7 +55,10 @@ async def test_native_import_uses_current_config_scope_and_preserves_existing_fi
             entry, group="action", field="import_native", value=True
         )
         assert await background.get_group("config-triggers").drain(4)
-        return config_manager.trigger_result(uid)
+        assert uid is not None
+        result = background.public_result(uid)
+        assert result is not None
+        return result
 
     account = script.users[independent_id]
     try:
