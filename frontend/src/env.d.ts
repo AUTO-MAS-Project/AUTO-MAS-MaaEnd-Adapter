@@ -140,6 +140,10 @@ declare module '@auto-mas/host' {
       path: string,
       body?: unknown
     ) => Promise<PluginPanelRequestResult<T>>
+    /** 启用 Checkpoint 的编辑页将普通输入暂存，旧宿主不提供此字段。 */
+    readonly editPhase?: 'draft'
+    /** 在依赖最新配置的业务动作前调用，返回 false 时必须停止动作。 */
+    checkpoint?: () => Promise<boolean>
     saveConfig: (
       changes: PluginPanelChange[],
       phase?: 'draft' | 'commit'
@@ -177,7 +181,10 @@ declare module '@auto-mas/host' {
    *   必须从 '@auto-mas/host' 调用；禁止再包一层，禁止各仓自己实现一份。
    *   把本文件复制到 env.d.ts 除外。
    */
-  export function usePanel(panel: PluginPanelContext): PluginPanelContext
+  export function usePanel(
+    panel: PluginPanelContext,
+    options?: { checkpoint?: boolean }
+  ): PluginPanelContext
 }
 
 declare module '@auto-mas/ui' {

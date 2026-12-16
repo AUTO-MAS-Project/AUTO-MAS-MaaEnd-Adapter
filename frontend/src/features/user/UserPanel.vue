@@ -13,7 +13,7 @@ import { choices, rewardTasks, taskGroups, type ResourceOptions, type RouteGroup
 import type { UserContext } from '../../shared/types'
 
 const props = defineProps<{ panel: PluginPanelContext }>()
-const panel = usePanel(props.panel)
+const panel = usePanel(props.panel, { checkpoint: true })
 const { values: config } = panel
 const { disabled, error, status, report, working, runOperation } = useOperationStatus(panel)
 const t = (key: string, params?: Record<string, string | number>) => translate(panel, key, params)
@@ -134,17 +134,8 @@ async function reload(force = false) {
   }
 }
 
-watch(
-  [
-    () => panel.configRevision.value,
-    () => info.value.mode,
-    () => info.value.if_quick_config,
-    () => info.value.sanity_mode,
-    () => info.value.auto_essence_mode,
-  ],
-  () => void reload(),
-  { immediate: true }
-)
+// 服务端上下文只在读取配置后更新，编辑中的任务和来源直接从面板草稿读取。
+watch(panel.configRevision, () => void reload(), { immediate: true })
 onScopeDispose(() => {
   contextRevision += 1
 })
@@ -165,24 +156,24 @@ function importConfig() {
   })
 }
 
+function edit(changes: Parameters<typeof panelChanges>[0]) {
+  const apply = async () => {
+    assertSaved(await panel.saveConfig(panelChanges(changes), panel.editPhase))
+  }
+  return panel.editPhase ? apply().catch(report) : runOperation(apply)
+}
+
 function save(field: string, next: ConfigValue) {
-  return runOperation(async () => {
-    assertSaved(await panel.saveConfig(panelChanges([{ group: 'Task', field, value: next }])))
-  })
+  return edit([{ group: 'Task', field, value: next }])
 }
 
 function saveInfo(field: 'sanity_strategy' | 'sanity_mode' | 'auto_essence_mode', next: string) {
-  return runOperation(async () => {
-    assertSaved(await panel.saveConfig(panelChanges([{ group: 'info', field, value: next }])))
-  })
+  return edit([{ group: 'info', field, value: next }])
 }
 
-/** 组总开关：把组内全部任务一次性写成同一状态。 */
+/** 组总开关与组内单项共用同一份草稿。 */
 function saveGroup(names: string[], enabled: boolean) {
-  return runOperation(async () => {
-    const changes = names.map(name => ({ group: 'Task', field: `If${name}`, value: enabled }))
-    assertSaved(await panel.saveConfig(changes))
-  })
+  return edit(names.map(name => ({ group: 'Task', field: `If${name}`, value: enabled })))
 }
 
 function enabledCount(names: string[]) {
@@ -216,9 +207,7 @@ function saveProtocol(field: string, next: ConfigValue) {
       changes.push({ group: 'Task', field: 'RewardsSetOption', value: 'RewardsSetA' })
     }
   }
-  return runOperation(async () => {
-    assertSaved(await panel.saveConfig(panelChanges(changes)))
-  })
+  return edit(changes)
 }
 
 function routeValues(group: RouteGroup) {
