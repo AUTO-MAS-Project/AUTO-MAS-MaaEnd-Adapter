@@ -208,9 +208,12 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
         user_url = f"{prefix}/editor/user/{script_id}/{user_id}"
         assert (await client.get(user_url, headers=headers)).status_code == 403
         headers["X-Plugin-Ui-Page"] = "user"
-        assert (await client.get(user_url, headers=headers)).json()[
-            "quickConfig"
-        ] is True
+        context = (await client.get(user_url, headers=headers)).json()
+        assert context["quickConfig"] is True
+        # 账号还未关联计划，草稿中选中它也应能立即预览当天任务。
+        assert user.info.sanity_mode == "Fixed"
+        assert user.info.auto_essence_mode == "Fixed"
+        assert context["plans"][str(plan_id)]["key"] == plan.get_current_key()
         headers["X-Plugin-Ui-Page"] = "plan"
         plan_url = f"{prefix}/editor/plan/{plan_id}"
         assert (await client.get(plan_url, headers=headers)).json()["mode"] == "ALL"
