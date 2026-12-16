@@ -27,24 +27,26 @@ def test_decl_covers_three_modes_and_configs():
     }
 
 
-def test_decl_declares_desktop_session_capability():
-    """桌面分身检查仍由专项声明。"""
+def test_decl_declares_execution_session_capability():
+    """执行会话检查仍由专项声明。"""
     decl = Plugin().decl
-    assert decl.desktop_session_check is not None
+    assert decl.execution_session_check is not None
 
 
 def test_script_config_keeps_execution_session_field():
-    """内置实现里 Run.ExecutionSession 随 MaaEndConfig 一起存在，插件版要保留。"""
+    """执行会话字段由宿主 ExecutionSessionOwner 提供并持久化。"""
     from auto_mas_maaend_adapter.config import MaaEndConfig
 
     config = MaaEndConfig.model_validate({})
-    assert config.Run.ExecutionSession == "main"
+    assert config.execution_session.target == "main"
 
-    legacy = MaaEndConfig.model_validate({"Run": {"ExecutionSession": "desktop"}})
+    legacy = MaaEndConfig.model_validate(
+        {"execution_session": {"target": "child_session"}}
+    )
     reloaded = MaaEndConfig.model_validate(
         legacy.model_dump(context={"audience": "persist"})
     )
-    assert reloaded.Run.ExecutionSession == "desktop"
+    assert reloaded.execution_session.target == "child_session"
 
 
 def test_decl_uses_standard_expander():

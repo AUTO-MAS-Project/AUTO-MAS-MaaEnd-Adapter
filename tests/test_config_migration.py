@@ -172,18 +172,50 @@ def test_plan_payload_ignores_unknown_days_names():
     assert "Monday" not in normalized
 
 
-def test_script_payload_keeps_execution_session():
-    """分身会话偏好属于托管配置，迁移后要保留，不能顺手删掉。"""
-    normalized = MaaEndConfig.normalize_payload(
-        {"Run": {"ExecutionSession": "desktop", "HardTimeLimit": 30}}
+@pytest.mark.parametrize(
+    ("in_targets", "expected_target"), [(False, "main"), (True, "child_session")]
+)
+async def test_host_migrates_current_execution_session_targets(
+    isolated_host, monkeypatch, tmp_path, in_targets, expected_target
+):
+    """旧字段仍为 desktop 时，只有当前清单内的托管会进入分身。"""
+    from app.core.config.upgrade import migrate_execution_sessions
+    from app.models.config import GlobalConfig, QueueConfig
+
+    script_id = UUID("1a79b6d8-11c1-4c8b-b729-13247f019cc4")
+    path = tmp_path / "scripts.yaml"
+    io.write_file(
+        path,
+        {
+            "order": [{"uid": str(script_id), "type": "MaaEndConfig"}],
+            "data": {
+                str(script_id): {
+                    "Run": {"ExecutionSession": "desktop", "HardTimeLimit": 30}
+                }
+            },
+        },
     )
-    assert normalized["Run"]["ExecutionSession"] == "desktop"
-    assert normalized["Run"]["HardTimeLimit"] == 30
+    scripts = ConfigCollection.build([MaaEndConfig], file=path)
+    queues = ConfigCollection.build([QueueConfig])
+    setting = GlobalConfig.build(
+        payload={
+            "DesktopSession": {
+                "LegacyMigrated": True,
+                "Targets": [str(script_id)] if in_targets else [],
+            }
+        }
+    )
+    await scripts.activate()
+    await queues.activate()
+    await setting.activate()
+    monkeypatch.setattr(isolated_host, "ScriptConfig", scripts)
+    monkeypatch.setattr(isolated_host, "QueueConfig", queues)
+    monkeypatch.setattr(isolated_host, "setting", setting)
+    await migrate_execution_sessions(isolated_host)
+    await config_manager.flush()
 
-
-def test_script_payload_defaults_execution_session_to_main():
-    """缺字段或写了不认识的值都按主会话处理。"""
-    missing = MaaEndConfig.normalize_payload({"Run": {"HardTimeLimit": 30}})
-    assert missing["Run"]["ExecutionSession"] == "main"
-    unknown = MaaEndConfig.normalize_payload({"Run": {"ExecutionSession": "other"}})
-    assert unknown["Run"]["ExecutionSession"] == "main"
+    script = scripts[script_id]
+    assert script.execution_session.target == expected_target
+    assert script.Run.HardTimeLimit == 30
+    assert "ExecutionSession" not in script.model_dump()["Run"]
+    assert setting.DesktopSession.Targets == []

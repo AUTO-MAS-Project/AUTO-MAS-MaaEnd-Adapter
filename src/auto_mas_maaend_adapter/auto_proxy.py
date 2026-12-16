@@ -35,9 +35,7 @@ from typing import Any
 from auto_mas_core import AutoProxyWorker
 from auto_mas_core.adapters.script import (
     begin_attempt,
-    current_desktop_target,
     point,
-    request_desktop_action,
 )
 from auto_mas_core.devices.task import game_device_id
 from auto_mas_core.host.core import Config, Notify, Publisher
@@ -155,9 +153,6 @@ has_process_window = _host_process.manager.has_process_window
 wait_process_window_ready = _host_process.manager.wait_process_window_ready
 
 logger = get_logger("MaaEnd 自动代理")
-
-# 分身动作里带上插件包根目录：分身进程据此把插件包加进导进路径再导进动作实现。
-_PLUGIN_PATH = str(Path(__file__).resolve().parents[1])
 
 _MAAEND_ACCOUNT_SWITCH_TASK = "AccountSwitch"
 _MAAEND_ANDROID_OPEN_GAME_TASK = "AndroidOpenGame"
@@ -590,9 +585,7 @@ class AutoProxyTask(AutoProxyWorker):
         self.launcher_game_setting_options: dict[str, Any] = {}
         self.launcher_runtime_path: Path | None = None
         self._launcher_started_at: float | None = None
-        desktop = current_desktop_target()
-        # 此登记表只在主 MAS 进程内使用，None 恒指该进程所在的主会话。
-        self.launcher_session_id = desktop.session_id if desktop is not None else None
+        self.launcher_session_id = None
         self.launcher_owner: object = object()
         self.curdate = datetime.now(tz=UTC4).strftime("%Y-%m-%d")
         self.auto_collect_run_at: datetime | None = None
@@ -696,16 +689,7 @@ class AutoProxyTask(AutoProxyWorker):
     ) -> T:
         root = self.maaend_root_path
         assert root is not None
-        if (desktop := current_desktop_target()) is None:
-            return await asyncio.to_thread(handler, root, **arguments)
-        code, result = await request_desktop_action(
-            desktop,
-            f"maaend_cloud_shell_{action}",
-            {"root": str(root), "plugin_path": _PLUGIN_PATH, **arguments},
-        )
-        if code:
-            raise RuntimeError(f"无法操作桌面分身里的云终末地网页外壳：{result}")
-        return result
+        return await asyncio.to_thread(handler, root, **arguments)
 
     async def _find_cloud_shell(self) -> CloudShellWindow | None:
         return await self._cloud_shell_action("find", find_cloud_shell)
@@ -747,18 +731,12 @@ class AutoProxyTask(AutoProxyWorker):
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
                     owned=False,
-                    desktop_root_only=True,
                 )
                 process = manager.launched_process
                 if process is None:
                     raise RuntimeError("无法启动 MaaEnd 网页外壳的预任务")
-                if current_desktop_target() is None:
-                    output, _ = await process.communicate()
-                    code = process.returncode
-                else:
-                    code, output, _ = await process.wait_result()
-                    if code and process.stdout is not None:
-                        output = await process.stdout.read()
+                output, _ = await process.communicate()
+                code = process.returncode
         except TimeoutError as exc:
             raise RuntimeError("等待云终末地网页外壳启动超时") from exc
         finally:
@@ -1071,7 +1049,6 @@ class AutoProxyTask(AutoProxyWorker):
                 cwd=self.maaend_root_path,
                 timeout=timeout,
                 kill_tree_on_cancel=True,
-                retain_desktop_descendants=launching,
             )
         except asyncio.TimeoutError as error:
             raise RuntimeError(
@@ -1134,12 +1111,7 @@ class AutoProxyTask(AutoProxyWorker):
             return await has_process_window(_MAAEND_CLIENT_PROCESS, exe=str(executable))
         if not await has_process_window(_MAAEND_CLIENT_PROCESS):
             return False
-        if (desktop := current_desktop_target()) is None:
-            return self._game_window_present()
-        _, present = await request_desktop_action(
-            desktop, "maaend_game_window", {"plugin_path": _PLUGIN_PATH}
-        )
-        return bool(present)
+        return self._game_window_present()
 
     async def _mas_launch_game_directly(self) -> None:
         """通过现有直启入口拉起游戏，也用于更新确认后的重新启动。"""
@@ -1153,23 +1125,6 @@ class AutoProxyTask(AutoProxyWorker):
         )
         logger.info(f"启动终末地: {game_path}")
         point(self, "start_game")
-        if (desktop := current_desktop_target()) is not None:
-            async with asyncio.timeout(60):
-                await request_desktop_action(
-                    desktop,
-                    "maaend_direct_launch",
-                    {
-                        "launcher_path": self._launcher_path_text(),
-                        "game_path": game_path,
-                        "game_arguments": str(self.script_config.Game.Arguments),
-                        "plugin_path": _PLUGIN_PATH,
-                    },
-                )
-            await wait_process_window_ready(
-                ProcessInfo(name=_MAAEND_CLIENT_PROCESS),
-                int(self.script_config.Game.WaitTime),
-            )
-            return
         command = _game_launch_command(
             launcher_path=self._launcher_path_text(),
             game_path=game_path,
@@ -1249,27 +1204,12 @@ class AutoProxyTask(AutoProxyWorker):
                     push_dispatch_log(self.script_info, line), launch_loop
                 )
 
-            if (desktop := current_desktop_target()) is not None:
-                code, screenshots = await request_desktop_action(
-                    desktop,
-                    "maaend_launch",
-                    {
-                        "launcher_path": str(launcher_path),
-                        "client_path": str(client_path) if client_path else None,
-                        "plugin_path": _PLUGIN_PATH,
-                    },
-                    on_log=_push_launch_log,
-                )
-                for screenshot in screenshots:
-                    self._record_error_screenshot(Path(screenshot))
-                launched = code == 0
-            else:
-                launched = await async_start_game_via_launcher(
-                    launcher_path,
-                    client_path=client_path,
-                    on_log=_push_launch_log,
-                    on_error_screenshot=self._record_error_screenshot,
-                )
+            launched = await async_start_game_via_launcher(
+                launcher_path,
+                client_path=client_path,
+                on_log=_push_launch_log,
+                on_error_screenshot=self._record_error_screenshot,
+            )
             if not launched:
                 raise RuntimeError("终末地启动器未能拉起游戏，请人工确认启动器状态")
             wait_time = int(self.script_config.Game.WaitTime)
@@ -2150,32 +2090,12 @@ class AutoProxyTask(AutoProxyWorker):
 
                 try:
                     await self.script_info.set_log("正在由 MAS 自建流程切换账号...")
-                    if (desktop := current_desktop_target()) is not None:
-                        async with _launcher_automation():
-                            code, outcome = await request_desktop_action(
-                                desktop,
-                                "maaend_login",
-                                {
-                                    "account": account_id,
-                                    "plugin_path": _PLUGIN_PATH,
-                                },
-                                on_restart=self._restart_game_after_update,
-                            )
-                        for screenshot in outcome["screenshots"]:
-                            self._record_error_screenshot(Path(screenshot))
-                        if code != 0:
-                            raise RuntimeError(
-                                f"分身内终末地账号切换失败：{outcome['error']}"
-                            )
-                        if outcome["notReady"] is not None:
-                            raise LoginNotReadyError(outcome["notReady"])
-                    else:
-                        await login(
-                            account_id,
-                            self.emulator_info,
-                            restart_game=self._restart_game_after_update,
-                            on_error_screenshot=self._record_error_screenshot,
-                        )
+                    await login(
+                        account_id,
+                        self.emulator_info,
+                        restart_game=self._restart_game_after_update,
+                        on_error_screenshot=self._record_error_screenshot,
+                    )
                 except Exception as error:
                     keep_game_for_login_retry = (
                         isinstance(error, LoginNotReadyError) and i < run_times_limit
@@ -2236,8 +2156,6 @@ class AutoProxyTask(AutoProxyWorker):
                 "--quit-after-run",
                 stdout=asyncio.subprocess.PIPE,
                 owned=not self._cloud_web,
-                retain_desktop_descendants=not self._cloud_web,
-                desktop_root_only=self._cloud_web,
             )
             # 只有进程真的起来了才算一次 MXU 启动；否则 debug/ 里还是上一轮的残留。
             self._mxu_launch_count += 1
@@ -3703,22 +3621,6 @@ class AutoProxyTask(AutoProxyWorker):
             return None
 
         if self.emulator is None:
-            if (desktop := current_desktop_target()) is not None:
-                game_path = (
-                    client_executable_path(self.cur_user_config, device=self.device)
-                    or self.script_config.Game.Path
-                )
-                if game_path is None:
-                    return None
-                _, path = await request_desktop_action(
-                    desktop,
-                    "maaend_failure_screenshot",
-                    {
-                        "game_path": str(game_path),
-                        "plugin_path": _PLUGIN_PATH,
-                    },
-                )
-                return Path(path) if path else None
             hwnd = await self._failure_window_handle()
             if hwnd is None:
                 return None
