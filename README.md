@@ -124,7 +124,7 @@ uv build --wheel         # 只生成 wheel
 | --- | --- |
 | PyPI project name | `auto-mas-maaend-adapter` |
 | Owner | `AUTO-MAS-Project` |
-| Repository name | `AUTO-MAS-MaaEnd-Adapter` |
+| Repository name | `auto-mas-plugin-script-maaend` |
 | Workflow name | `publish.yml` |
 | Environment name | `pypi` |
 
