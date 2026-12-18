@@ -114,11 +114,11 @@ async def user_context(script_id: UUID, user: UserPanel):
         "sanityMode": user.info.sanity_mode,
         "essenceMode": user.info.auto_essence_mode,
         "inventoryDefaults": MAAEND_INVENTORY_TARGET_DEFAULTS,
+        # 草稿切换计划时不回写账号，只预取各 MaaEnd 计划当天的任务供面板预览。
         "plans": {
             str(uid): {"name": plan.Info.Name, "key": plan.get_current_key()}
             for uid, plan in Config.PlanConfig.items()
             if isinstance(plan, MaaEndPlanConfig)
-            and uid in (user.info.sanity_mode, user.info.auto_essence_mode)
         },
     }
 
