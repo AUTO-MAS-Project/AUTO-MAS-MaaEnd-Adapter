@@ -18,11 +18,11 @@ dependencies = [
 ]
 
 [project.urls]
-Changelog = "https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaEnd-Adapter/blob/main/CHANGELOG.md"
+Changelog = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maaend/blob/main/CHANGELOG.md"
 Documentation = "https://doc.auto-mas.top/developer/"
 Homepage = "https://auto-mas.top"
-Issues = "https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaEnd-Adapter/issues"
-Repository = "https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaEnd-Adapter"
+Issues = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maaend/issues"
+Repository = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maaend"
 
 [tool.setuptools.packages.find]
 where = ["src"]
