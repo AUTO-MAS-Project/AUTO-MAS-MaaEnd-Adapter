@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import EssenceWeaponPicker from './EssenceWeaponPicker.vue'
 import ConfigField from '../script/ConfigField.vue'
 import type { ConfigValue } from '../../shared/fields'
 import {
@@ -44,19 +45,7 @@ const weapons = computed(() => (props.value.AutoEssenceTargetWeapons as string[]
 const menu = computed(() =>
   String(props.value.AutoEssenceMenu ?? (weapons.value.length ? 'Target' : 'Location'))
 )
-const taskTypes = computed(() => {
-  const saved = String(props.value.SanityTaskType ?? '')
-  const known = [...protocolTypes, 'Essence']
-  const available = [
-    ...protocolTypes,
-    ...(!props.mode &&
-    (props.resources?.essenceLocations.length || props.resources?.essenceTargetWeaponGroups.length)
-      ? ['Essence']
-      : []),
-  ]
-  // 目录缺项时仍要能显示并保存旧值。
-  return saved && !known.includes(saved) ? [...available, saved] : available
-})
+const taskTypes = computed(() => props.mode ? protocolTypes : [...protocolTypes, 'Essence'])
 const taskField = computed(() => {
   if (type.value !== 'Essence') return type.value
   return menu.value === 'Target' ? 'AutoEssenceTargetWeapons' : 'AutoEssenceSpecifiedLocation'
@@ -86,11 +75,11 @@ const weaponGroups = computed(() => {
       ]
     : groups
 })
-const hasRewards = computed(() => rewardTasks.has(String(currentTask.value)))
+const hasRewards = computed(() => type.value !== 'Essence' && rewardTasks.has(String(currentTask.value)))
 const taskApplicable = computed(() => type.value !== 'Essence' || menu.value !== 'Random')
 const menuApplicable = computed(() => type.value === 'Essence')
 const menuOptions = computed(() =>
-  props.resources?.essenceMenus.length ? props.resources.essenceMenus : choices(['Location'], props.t)
+  props.resources?.essenceMenus.length ? props.resources.essenceMenus : choices(props.mode ? ['Location'] : ['Location', 'Target', 'Random'], props.t)
 )
 const optionLabel = (options: Option[], value: string) =>
   options.find(option => option.value === value)?.label ?? value
@@ -123,6 +112,11 @@ function withSaved(options: Option[], saved: string): Option[] {
   <template v-if="readOnly">
     <span v-if="summary !== undefined">{{ summary || '—' }}</span>
   </template>
+  <span v-else-if="compact && (
+    (field === 'AutoEssenceMenu' && !menuApplicable) ||
+    (field === 'CurrentTask' && !taskApplicable) ||
+    (field === 'RewardsSetOption' && !hasRewards)
+  )" style="color: var(--ant-color-text-quaternary)">—</span>
   <ConfigField
     v-else-if="field === 'SanityTaskType'"
     :label="t(field)"
@@ -133,7 +127,7 @@ function withSaved(options: Option[], saved: string): Option[] {
     @change="emit('change', field, $event)"
   />
   <ConfigField
-    v-else-if="field === 'AutoEssenceMenu' && (menuApplicable || compact)"
+    v-else-if="field === 'AutoEssenceMenu' && menuApplicable"
     :label="t(field)"
     :value="menu"
     :options="menuOptions"
@@ -142,19 +136,16 @@ function withSaved(options: Option[], saved: string): Option[] {
     @change="emit('change', field, $event)"
   />
   <template v-else-if="field === 'CurrentTask'">
-    <slot v-if="type === 'Essence' && menu === 'Target'" name="weapons"
-      :groups="weaponGroups" :weapons="weapons">
-      <ConfigField
-        :label="t(taskField)"
-        :value="weapons"
-        :groups="weaponGroups"
-        :disabled="disabled || !resources"
-        :compact="compact"
-        @change="emit('change', taskField, $event)"
-      />
-    </slot>
+    <template v-if="type === 'Essence' && menu === 'Target'">
+      <EssenceWeaponPicker v-if="compact" :groups="weaponGroups" :value="weapons" :t="t"
+        :disabled="!!disabled || !resources" compact @change="emit('change', taskField, $event)" />
+      <a-form-item v-else :label="t(taskField)">
+        <EssenceWeaponPicker :groups="weaponGroups" :value="weapons" :t="t"
+          :disabled="!!disabled || !resources" @change="emit('change', taskField, $event)" />
+      </a-form-item>
+    </template>
     <ConfigField
-      v-else-if="taskApplicable || compact"
+      v-else-if="taskApplicable"
       :label="t(taskField)"
       :value="currentTask || null"
       :options="taskOptions"
@@ -165,7 +156,7 @@ function withSaved(options: Option[], saved: string): Option[] {
     />
   </template>
   <ConfigField
-    v-else-if="field === 'RewardsSetOption' && (hasRewards || compact)"
+    v-else-if="field === 'RewardsSetOption' && hasRewards"
     :label="t(field)"
     :value="value.RewardsSetOption ?? 'RewardsSetA'"
     :options="choices(rewardOptions, t)"

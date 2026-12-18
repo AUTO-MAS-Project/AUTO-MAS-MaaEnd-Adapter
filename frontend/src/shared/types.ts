@@ -35,4 +35,9 @@ export type UserContext = {
 }
 
 /** `GET /editor/plan/{id}`：计划表的模式与轮换天数。 */
-export type PlanContext = { mode: 'ALL' | 'Weekly' | 'Rotate'; rotateDays: number }
+export type PlanContext = {
+  mode: 'ALL' | 'Weekly' | 'Rotate'
+  rotateDays: number
+  currentSlot?: string
+  inventoryDefaults?: Record<string, string>
+}

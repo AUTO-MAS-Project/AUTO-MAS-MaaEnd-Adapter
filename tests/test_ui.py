@@ -4,6 +4,7 @@ import json
 from email import message_from_bytes
 from pathlib import Path
 from shutil import copy2, copytree
+from unittest.mock import Mock
 from zipfile import ZipFile
 
 import pytest
@@ -216,7 +217,9 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
         assert context["plans"][str(plan_id)]["key"] == plan.get_current_key()
         headers["X-Plugin-Ui-Page"] = "plan"
         plan_url = f"{prefix}/editor/plan/{plan_id}"
-        assert (await client.get(plan_url, headers=headers)).json()["mode"] == "ALL"
+        plan_context = (await client.get(plan_url, headers=headers)).json()
+        assert plan_context["mode"] == plan_context["currentSlot"] == "ALL"
+        assert plan_context["inventoryDefaults"] == context["inventoryDefaults"]
         assert (await client.get(f"{plan_url}/options", headers=headers)).json()[
             "crisisDrills"
         ] == []
@@ -247,6 +250,49 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     assert f"{prefix}/maaend/options" in api_paths
     assert not any(path.startswith("/api/scripts/maaend") for path in api_paths)
     await adapter.on_disable()
+
+
+async def test_plan_options_merge_routes_and_inventory(monkeypatch, tmp_path):
+    from auto_mas_maaend_adapter import panel_api
+
+    scripts = {}
+    for name in ("a", "b"):
+        scripts[name] = Mock(
+            spec=panel_api.MaaEndConfig, Info=Mock(Path=tmp_path / name)
+        )
+    monkeypatch.setattr(panel_api.Config, "ScriptConfig", scripts)
+
+    def options(path):
+        items = [{"value": key, "label": key} for key in ("shared", path.name)]
+        return {
+            "crisisDrills": [],
+            "essenceLocations": [],
+            "essenceMenus": [],
+            "essenceTargetWeaponGroups": [],
+            "autoCollectGroups": [
+                {
+                    "value": "routes",
+                    "label": "routes",
+                    "region": "",
+                    "regionLabel": "",
+                    "configKey": "AutoCollectRoutes",
+                    "options": items,
+                    "defaultCases": ["shared", path.name],
+                }
+            ],
+            "inventory": {
+                "description": "targets",
+                "inputs": items,
+                "claimModes": items,
+            },
+        }
+
+    monkeypatch.setattr(panel_api, "get_loaded_maaend_options", options)
+    result = await panel_api.plan_options(panel_api.MaaEndPlanConfig())
+    (group,) = result.autoCollectGroups
+    assert group.defaultCases == ["shared", "a", "b"]
+    for items in (group.options, result.inventory.inputs, result.inventory.claimModes):
+        assert [item.value for item in items] == group.defaultCases
 
 
 def test_wheel_contains_ui_and_locales(monkeypatch, tmp_path):

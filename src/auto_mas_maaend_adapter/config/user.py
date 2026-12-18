@@ -280,6 +280,16 @@ class MaaEndUserConfig(UserEntry):
             default="Inventory",
             description="协议空间策略：库存保持、指定任务或原生配置",
         )
+        task_plan: Annotated[
+            UUID | str,
+            ref(
+                "PlanConfig",
+                default="Fixed",
+                allow_values=("Fixed",),
+                entry_types=(MaaEndPlanConfig,),
+                display_field="Info.Name",
+            ),
+        ] = Field(default="Fixed", description="按日任务覆写计划表")
         sanity_mode: Annotated[
             UUID | str,
             ref(
@@ -523,6 +533,22 @@ class MaaEndUserConfig(UserEntry):
                 if hint["field"] == "server":
                     hint.update(component="select", options=options)
         return hints
+
+    def get_effective_day_overrides(
+        self, now: datetime | None = None
+    ) -> dict[str, Any]:
+        plans = self.related_config.get("PlanConfig", {})
+        modes = [self.info.task_plan]
+        if self.info.sanity_strategy == "MAS":
+            modes.append(self.info.sanity_mode)
+        modes.append(self.info.auto_essence_mode)
+        for mode in modes:
+            if mode in ("Fixed", "Native"):
+                continue
+            plan = plans.get(mode)
+            if isinstance(plan, MaaEndPlanConfig):
+                return plan.get_current_overrides(now)
+        return {}
 
     def get_effective_sanity_task_key(self) -> tuple[dict[str, Any], str]:
         """获取当前生效的完整 MaaEnd key。"""

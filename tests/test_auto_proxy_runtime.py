@@ -28,7 +28,11 @@ from app.utils.common.io import (
 from pydantic import Field
 
 from auto_mas_maaend_adapter import auto_proxy, expander
-from auto_mas_maaend_adapter.config import MaaEndConfig, MaaEndUserConfig
+from auto_mas_maaend_adapter.config import (
+    MaaEndConfig,
+    MaaEndPlanConfig,
+    MaaEndUserConfig,
+)
 from auto_mas_maaend_adapter.resource_loader import MaaEndResourceLoader
 from auto_mas_maaend_adapter.tools.cloud_web_log import CloudWebLoginLog
 
@@ -1043,6 +1047,37 @@ async def test_all_users_in_maintenance_leave_installation_untouched(
     runtime.start_game.assert_not_awaited()
     runtime.close_game.assert_not_awaited()
     notice.assert_awaited_once()
+
+
+async def test_check_snapshots_day_overrides_without_saving_them(
+    installation, monkeypatch
+):
+    plans = ConfigCollection.build([MaaEndPlanConfig])
+    monkeypatch.setitem(config_manager._collections, "PlanConfig", plans)
+    monkeypatch.setitem(MaaEndUserConfig.related_config, "PlanConfig", plans)
+    await plans.activate()
+    overrides = {
+        "IfAutoCollect": False,
+        "IfProtocolSpace": False,
+        "sanity_strategy": "Native",
+        "DailyOnceTasks": "[]",
+    }
+    uid = plans.add(MaaEndPlanConfig, payload={"ALL": {"Overrides": overrides}})
+    await plans.commit()
+    runner = await _build_task(installation, [{"info": {"task_plan": str(uid)}}])
+    _write_queue(installation, runner)
+    account = next(runner.script_config.users.values())
+    worker = runner.build_worker(
+        runner.script_info.user_list[0], account, device=runner.device
+    )
+    assert worker.effective_task.IfProtocolSpace
+    before = account.Task.model_dump(), account.info.model_dump()
+    assert await worker.check() is None
+    assert not worker._quick_sanity_task_enabled("ProtocolSpace")
+    assert worker.effective_sanity_strategy == "Native"
+    assert worker.effective_task.DailyOnceTasks == "[]"
+    await account.commit()
+    assert (account.Task.model_dump(), account.info.model_dump()) == before
 
 
 async def _independent_device(root):

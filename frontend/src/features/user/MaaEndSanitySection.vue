@@ -2,7 +2,6 @@
 import { computed } from 'vue'
 import { CalendarOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import { SwitchTile } from '@auto-mas/ui'
-import EssenceWeaponPicker from './EssenceWeaponPicker.vue'
 import InventoryFields from './InventoryFields.vue'
 import SanityField from './SanityField.vue'
 import type { PluginPanelContext } from '@auto-mas/host'
@@ -16,7 +15,7 @@ const props = defineProps<{
   resources?: ResourceOptions
   disabled: boolean
   protocol: boolean
-  t: (key: string, params?: Record<string, number>) => string
+  t: (key: string, params?: Record<string, string | number>) => string
 }>()
 type ModeField = 'sanity_mode' | 'auto_essence_mode'
 const emit = defineEmits<{
@@ -55,10 +54,14 @@ function modeOptions(field: ModeField) {
     .find(group => group.name === 'info')
     ?.hints.find(item => 'field' in item && item.field === field)
   const options = hint?.options
-  return options?.map(({ value, label }) => ({
-    value: String(value),
-    label: label ?? props.t(String(value)),
-  })) ?? choices(field === 'sanity_mode' ? ['Fixed'] : ['Fixed', 'Native'], props.t)
+  if (!options) return choices(field === 'sanity_mode' ? ['Fixed'] : ['Fixed', 'Native'], props.t)
+  return options.map(({ value, label }) => {
+    const text = label ?? props.t(String(value))
+    return {
+      value: String(value),
+      label: value === 'Fixed' || value === 'Native' ? text : props.t('planOptionLabel', { name: text }),
+    }
+  })
 }
 
 function openPlan(planId: string) {
@@ -128,19 +131,7 @@ const nativeDisabled = computed(() => props.disabled || props.panel.nativeSessio
             :disabled="disabled"
             :t="t"
             @change="change"
-          >
-            <template #weapons="{ groups, weapons }">
-              <a-form-item :label="t('AutoEssenceTargetWeapons')">
-                <EssenceWeaponPicker
-                  :groups="groups"
-                  :value="weapons"
-                  :disabled="disabled || !resources"
-                  :t="t"
-                  @change="change('AutoEssenceTargetWeapons', $event)"
-                />
-              </a-form-item>
-            </template>
-          </SanityField>
+          />
         </template>
       </div>
       <div v-if="native" class="line">
@@ -152,19 +143,19 @@ const nativeDisabled = computed(() => props.disabled || props.panel.nativeSessio
       <template v-else-if="mode !== 'Fixed'">
         <a-alert v-if="!plan?.key" type="warning" show-icon :message="t('missingPlan')" />
         <section v-else class="summary">
-          <div class="line">
+          <div class="summary-main">
             <strong>{{ t('activePlan') }} · {{ plan.name }}</strong>
-            <a-button size="small" @click="openPlan(mode)">
-              <template #icon><CalendarOutlined /></template>{{ t('goPlan') }}
-            </a-button>
+            <p v-if="protocol === (plan.key.SanityTaskType === 'Essence')" class="maaend-hint">
+              {{ t(protocol ? 'protocolSpaceEssenceDay' : 'noEssenceToday') }}
+            </p>
+            <div v-else class="details">
+              <SanityField v-for="field in fields" :key="field" :field="field" read-only
+                :value="plan.key" :resources="resources" :mode="protocol ? 'protocol' : 'essence'" :t="t" />
+            </div>
           </div>
-          <p v-if="protocol === (plan.key.SanityTaskType === 'Essence')" class="maaend-hint">
-            {{ t(protocol ? 'protocolSpaceEssenceDay' : 'noEssenceToday') }}
-          </p>
-          <div v-else class="details">
-            <SanityField v-for="field in fields" :key="field" :field="field" read-only
-              :value="plan.key" :resources="resources" :mode="protocol ? 'protocol' : 'essence'" :t="t" />
-          </div>
+          <a-button type="primary" ghost class="view-plan" @click="openPlan(mode)">
+            <template #icon><CalendarOutlined /></template>{{ t('goPlan') }}
+          </a-button>
         </section>
       </template>
     </template>
@@ -180,12 +171,26 @@ const nativeDisabled = computed(() => props.disabled || props.panel.nativeSessio
 .line { justify-content: space-between; gap: 8px; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
 .summary {
-  padding: 14px;
-  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  max-width: 760px;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 10px;
   background: var(--ant-color-fill-quaternary);
+}
+.summary-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 10px;
   overflow-wrap: anywhere;
 }
-.summary > :last-child { margin-top: 10px; }
+.view-plan { flex-shrink: 0; }
 .details { gap: 8px; }
 .details > :deep(span) {
   max-width: 100%;

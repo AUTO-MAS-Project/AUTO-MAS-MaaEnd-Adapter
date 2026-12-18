@@ -1,6 +1,7 @@
 """MaaEnd 面板需要的上下文及宿主操作。"""
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -8,7 +9,7 @@ from uuid import UUID
 from auto_mas_core import Config, Plugin, TaskMode
 from auto_mas_core.host.core import GameManager, TaskManager
 from auto_mas_core.host.task_client import client_executable_path, client_launcher_path
-from auto_mas_core.host.utils import MAAEND_INVENTORY_TARGET_DEFAULTS
+from auto_mas_core.host.utils import MAAEND_INVENTORY_TARGET_DEFAULTS, UTC4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
@@ -125,7 +126,12 @@ async def user_context(script_id: UUID, user: UserPanel):
 
 @router.get("/editor/plan/{plan_id}")
 async def plan_context(plan: PlanPanel):
-    return {"mode": plan.Info.Mode, "rotateDays": plan.Info.RotateDays}
+    return {
+        "mode": plan.Info.Mode,
+        "rotateDays": plan.Info.RotateDays,
+        "currentSlot": plan.current_group(datetime.now(tz=UTC4)),
+        "inventoryDefaults": MAAEND_INVENTORY_TARGET_DEFAULTS,
+    }
 
 
 @router.get("/editor/plan/{plan_id}/options")
@@ -142,7 +148,9 @@ async def plan_options(_plan: PlanPanel) -> MaaEndOptionsOut:
     choices = {
         name: {} for name in ("crisisDrills", "essenceLocations", "essenceMenus")
     }
-    weapons = {}
+    groups = {"essenceTargetWeaponGroups": {}, "autoCollectGroups": {}}
+    inventory = None
+    inventory_choices = {"inputs": {}, "claimModes": {}}
     failures = []
     for resource in resources:
         if isinstance(resource, Exception):
@@ -151,19 +159,34 @@ async def plan_options(_plan: PlanPanel) -> MaaEndOptionsOut:
         for name, values in choices.items():
             for item in resource[name]:
                 values.setdefault(item["value"], item)
-        for group in resource["essenceTargetWeaponGroups"]:
-            title, options = weapons.setdefault(group["value"], (group["label"], {}))
-            for item in group["options"]:
-                options.setdefault(item["value"], item)
+        for name, merged in groups.items():
+            for group in resource[name]:
+                entry = merged.setdefault(group["value"], {**group, "options": {}})
+                for item in group["options"]:
+                    entry["options"].setdefault(item["value"], item)
+                if name == "autoCollectGroups":
+                    entry["defaultCases"] = list(
+                        dict.fromkeys(entry["defaultCases"] + group["defaultCases"])
+                    )
+        if source := resource["inventory"]:
+            if inventory is None:
+                inventory = {"description": source["description"]}
+            for name, values in inventory_choices.items():
+                for item in source[name]:
+                    values.setdefault(item["value"], item)
     if failures and len(failures) == len(resources):
         raise HTTPException(422, failures[0])
+    if inventory is not None:
+        for name, values in inventory_choices.items():
+            inventory[name] = list(values.values())
+    for merged in groups.values():
+        for entry in merged.values():
+            entry["options"] = list(entry["options"].values())
     return MaaEndOptionsOut(
         controllers=[],
         controllerTypes={},
-        essenceTargetWeaponGroups=[
-            {"value": value, "label": label, "options": list(options.values())}
-            for value, (label, options) in weapons.items()
-        ],
+        inventory=inventory,
+        **{name: list(values.values()) for name, values in groups.items()},
         **{name: list(values.values()) for name, values in choices.items()},
     )
 

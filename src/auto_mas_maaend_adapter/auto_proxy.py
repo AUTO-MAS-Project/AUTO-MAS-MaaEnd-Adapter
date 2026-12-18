@@ -103,6 +103,7 @@ from maafw_interface.runner.run_plan import (
 )
 
 from . import notifications as _format_maaend
+from .config import MaaEndUserConfig
 from .config_session import maaend_config_base, maaend_mas_config_dir
 from .inventory_report import (
     INVENTORY_REPORT_RULE,
@@ -491,6 +492,10 @@ def _configure_game_pre_action(
         },
     )
     instance["preActions"] = pre_actions
+
+
+class _EffectiveTask(MaaEndUserConfig.TaskFields, frozen=True):
+    sanity_strategy: str
 
 
 class AutoProxyTask(AutoProxyWorker):
@@ -1269,6 +1274,18 @@ class AutoProxyTask(AutoProxyWorker):
             await self.script_info.set_log(f"{message}\n正在中止相关程序")
             logger.warning(f"{self.script_info.name} - {user.name}: {message}")
 
+    _effective_task: _EffectiveTask | None = None
+
+    @property
+    def effective_task(self) -> MaaEndUserConfig.TaskFields:
+        return self._effective_task or self.cur_user_config.Task
+
+    @property
+    def effective_sanity_strategy(self) -> str:
+        if self._effective_task is None:
+            return self.cur_user_config.info.sanity_strategy
+        return self._effective_task.sanity_strategy
+
     async def check(self) -> str | None:
         """检查运行条件；返回原因表示本次不运行，跳过单独记结论。
 
@@ -1362,6 +1379,13 @@ class AutoProxyTask(AutoProxyWorker):
                 "未找到 MaaEnd 配置文件, 请先完成「MaaEnd 配置」步骤"
             )
 
+        # 快照不绑定账号，后续 commit 不会写回按日覆写项。
+        account = self.cur_user_config
+        values = account.Task.model_dump()
+        values["sanity_strategy"] = account.info.sanity_strategy
+        self._effective_task = _EffectiveTask.model_construct(
+            **(values | account.get_effective_day_overrides())
+        )
         if self.cur_user_config.info.if_quick_config:
             self._prepare_auto_collect_routes()
             daily_once_skip_reason = self._daily_once_skip_reason()
@@ -1423,7 +1447,7 @@ class AutoProxyTask(AutoProxyWorker):
         self.auto_collect_run_at = None
         if (
             not self.cur_user_config.info.if_quick_config
-            or not self.cur_user_config.Task.IfAutoCollect
+            or not self.effective_task.IfAutoCollect
         ):
             return
         if self._cloud_web and MAAEND_AUTO_COLLECT_TASK not in self._cloud_web_tasks():
@@ -1434,12 +1458,12 @@ class AutoProxyTask(AutoProxyWorker):
         groups = get_loaded_maaend_options(root_path)["autoCollectGroups"]
         if not groups:
             raise ValueError("MaaEnd 自动采集路线读取失败，请检查安装资源")
-        auto_collect_mode = self.cur_user_config.Task.AutoCollectMode
+        auto_collect_mode = self.effective_task.AutoCollectMode
         self.auto_collect_run_at = datetime.now(tz=UTC4)
         self.auto_collect_routes = _select_auto_collect_routes(
             auto_collect_mode,
             {
-                key: getattr(self.cur_user_config.Task, key)
+                key: getattr(self.effective_task, key)
                 for key in ("AutoCollectRoutes", "AutoCollectCommonRoutes")
             },
             groups,
@@ -1451,7 +1475,7 @@ class AutoProxyTask(AutoProxyWorker):
         return {
             MAAEND_DELIVERY_TASK,
             MAAEND_AUTO_COLLECT_TASK,
-            *_load_json_list(self.cur_user_config.Task.DailyOnceTasks),
+            *_load_json_list(self.effective_task.DailyOnceTasks),
         }
 
     def _daily_task_records(self) -> dict[str, str]:
@@ -1477,13 +1501,13 @@ class AutoProxyTask(AutoProxyWorker):
     def _quick_sanity_task_enabled(self, task_name: str) -> bool:
         """分别读取协议空间与基质开关，轮换计划只影响对应任务。"""
         if task_name == "AutoEssence":
-            return self.cur_user_config.Task.IfAutoEssence and (
+            return self.effective_task.IfAutoEssence and (
                 self.cur_user_config.info.auto_essence_mode == "Native"
                 or self.cur_user_config.get_effective_essence_task_key() is not None
             )
-        if not self.cur_user_config.Task.IfProtocolSpace:
+        if not self.effective_task.IfProtocolSpace:
             return False
-        if self.cur_user_config.info.sanity_strategy != "MAS":
+        if self.effective_sanity_strategy != "MAS":
             return True
         key, _ = self.cur_user_config.get_effective_sanity_task_key()
         return key["SanityTaskType"] != "Essence"
@@ -1683,12 +1707,12 @@ class AutoProxyTask(AutoProxyWorker):
         """覆写常规配置下按 MAS 任务开关与 MaaEnd 配置判断阶段是否可执行。"""
 
         if mode == "Delivery":
-            if not self.cur_user_config.Task.IfSeizeDeliveryJobs:
+            if not self.effective_task.IfSeizeDeliveryJobs:
                 return "覆写常规配置未开启抢委托送货", False
             task_name = MAAEND_DELIVERY_TASK
             task_label = "抢委托送货"
         elif mode == "AutoCollect":
-            if not self.cur_user_config.Task.IfAutoCollect:
+            if not self.effective_task.IfAutoCollect:
                 return "覆写常规配置未开启自动采集", False
             if not any(self.auto_collect_routes.values()):
                 return "今日采集周期无待执行路线", False
@@ -1702,7 +1726,7 @@ class AutoProxyTask(AutoProxyWorker):
                 ) or self._daily_once_task_done(name):
                     continue
                 native = (
-                    self.cur_user_config.info.sanity_strategy == "Native"
+                    self.effective_sanity_strategy == "Native"
                     if name == "ProtocolSpace"
                     else self.cur_user_config.info.auto_essence_mode == "Native"
                 )
@@ -1716,7 +1740,7 @@ class AutoProxyTask(AutoProxyWorker):
                     return None, False
             if tasks is None:
                 if any(
-                    getattr(self.cur_user_config.Task, f"If{name}")
+                    getattr(self.effective_task, f"If{name}")
                     and not self._daily_once_task_done(name)
                     for name in MAAEND_TASKS
                 ):
@@ -1738,7 +1762,7 @@ class AutoProxyTask(AutoProxyWorker):
                 }:
                     continue
                 enabled = (
-                    getattr(self.cur_user_config.Task, f"If{task_name}")
+                    getattr(self.effective_task, f"If{task_name}")
                     if task_name in MAAEND_TASKS
                     else task.get("enabled", False)
                 )
@@ -2591,7 +2615,7 @@ class AutoProxyTask(AutoProxyWorker):
             option_values["AutoUseSpMedication"] = {
                 "type": "select",
                 "caseName": "UseMedication"
-                if self.cur_user_config.Task.IfAutoUseSpMedication
+                if self.effective_task.IfAutoUseSpMedication
                 else "EndTask",
             }
 
@@ -3010,8 +3034,8 @@ class AutoProxyTask(AutoProxyWorker):
 
         sanity_task_key = {}
         sanity_task_type = ""
-        native_sanity = self.cur_user_config.info.sanity_strategy == "Native"
-        inventory_sanity = self.cur_user_config.info.sanity_strategy == "Inventory"
+        native_sanity = self.effective_sanity_strategy == "Native"
+        inventory_sanity = self.effective_sanity_strategy == "Inventory"
         essence_key = None
         if if_quick_config:
             if (
@@ -3108,16 +3132,16 @@ class AutoProxyTask(AutoProxyWorker):
                             sanity_configured.add(task_name_value)
                     elif task_name_value == MAAEND_DELIVERY_TASK:
                         task_enabled = getattr(
-                            self.cur_user_config.Task, f"If{MAAEND_DELIVERY_TASK}"
+                            self.effective_task, f"If{MAAEND_DELIVERY_TASK}"
                         )
                     elif task_name_value == MAAEND_AUTO_COLLECT_TASK:
                         task_enabled = bool(
-                            self.cur_user_config.Task.IfAutoCollect
+                            self.effective_task.IfAutoCollect
                             and any(self.auto_collect_routes.values())
                         )
                     elif task_name_value in MAAEND_TASKS:
                         task_enabled = getattr(
-                            self.cur_user_config.Task, f"If{task_name_value}"
+                            self.effective_task, f"If{task_name_value}"
                         )
 
                 if if_quick_config:
@@ -3225,12 +3249,12 @@ class AutoProxyTask(AutoProxyWorker):
                 task["optionValues"]["SeizeDeliveryJobsReward"] = {
                     "type": "input",
                     "values": {
-                        "Reward": str(self.cur_user_config.Task.SeizeDeliveryJobsReward)
+                        "Reward": str(self.effective_task.SeizeDeliveryJobsReward)
                     },
                 }
                 task["optionValues"]["SeizeDeliveryJobsCommissionSource"] = {
                     "type": "select",
-                    "caseName": self.cur_user_config.Task.SeizeDeliveryJobsCommissionSource,
+                    "caseName": self.effective_task.SeizeDeliveryJobsCommissionSource,
                 }
             elif if_quick_config and task_name_value == MAAEND_AUTO_COLLECT_TASK:
                 MaaEndResourceLoader.get_loaded(
@@ -3245,9 +3269,9 @@ class AutoProxyTask(AutoProxyWorker):
                     self.maaend_root_path
                 ).write_inventory_options(
                     task=task,
-                    limits=self.cur_user_config.Task.SupplyPlanLimits,
-                    claim_mode=self.cur_user_config.Task.ProtocolSpaceObtainModeClaim,
-                    use_medication=self.cur_user_config.Task.IfAutoUseSpMedication,
+                    limits=self.effective_task.SupplyPlanLimits,
+                    claim_mode=self.effective_task.ProtocolSpaceObtainModeClaim,
+                    use_medication=self.effective_task.IfAutoUseSpMedication,
                 )
             elif (
                 if_quick_config
@@ -3308,7 +3332,7 @@ class AutoProxyTask(AutoProxyWorker):
                     task["optionValues"]["ProtocolSpaceUseSpMedication"] = {
                         "type": "select",
                         "caseName": "UseMedication"
-                        if self.cur_user_config.Task.IfAutoUseSpMedication
+                        if self.effective_task.IfAutoUseSpMedication
                         else "EndTask",
                     }
                 reward_option = sanity_task_key.get("RewardsSetOption")

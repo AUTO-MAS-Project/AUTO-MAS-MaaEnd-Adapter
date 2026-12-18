@@ -18,12 +18,13 @@ const props = defineProps<{
   inventory: NonNullable<ResourceOptions['inventory']>
   defaults: Record<string, string>
   disabled: boolean
+  limits?: string
 }>()
 const emit = defineEmits<{ change: [field: string, value: ConfigValue] }>()
 const t = (key: string, params?: Record<string, string | number>) => translate(props.panel, key, params)
 const task = computed(() => props.panel.values.value.Task)
 const overrides = computed(() =>
-  readInventoryTargets(task.value?.SupplyPlanLimits)
+  readInventoryTargets(props.limits ?? task.value?.SupplyPlanLimits)
 )
 const targets = computed(() =>
   overrides.value === null ? null : { ...props.defaults, ...overrides.value }
@@ -122,7 +123,7 @@ async function repair() {
       </template>
     </a-alert>
 
-    <div class="inventory-preferences">
+    <div v-if="limits === undefined" class="inventory-preferences">
       <a-form-item :label="t('ProtocolSpaceObtainModeClaim')">
         <a-select
           :options="inventory.claimModes"
