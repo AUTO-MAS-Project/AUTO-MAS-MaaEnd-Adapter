@@ -117,7 +117,9 @@ uv build --wheel         # 只生成 wheel
 
 ## 发布
 
-分支推送和 PR 会构建并校验 wheel 和源码包。官方仓库推送与 `pyproject.toml` 版本一致的
+CI、演练和发布按插件声明的 `auto-mas-core` 依赖匹配主仓 SDK 标签。手动运行 `publish.yml` 可在 Windows 和 Linux 上严格验收，不会上传 PyPI。
+
+默认分支推送和 PR 会构建并校验 wheel 和源码包。官方仓库推送与 `pyproject.toml` 版本一致的
 `v<版本>` 标签后，发布任务通过 PyPI Trusted Publishing 上传通过校验的分发包。
 
 | PyPI 字段 | 值 |
