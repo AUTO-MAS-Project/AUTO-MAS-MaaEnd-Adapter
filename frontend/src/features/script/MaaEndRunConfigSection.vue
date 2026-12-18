@@ -83,7 +83,6 @@ const transitionOptions = computed(() => [
           :min="1"
           :max="9999"
           :precision="0"
-          size="large"
           class="maaend-number-input"
           :disabled="disabled"
           @blur="emit('save', 'RunTimeLimit', draft.runTimeLimit)"
@@ -102,7 +101,6 @@ const transitionOptions = computed(() => [
           :min="1"
           :max="9999"
           :precision="0"
-          size="large"
           class="maaend-number-input"
           :disabled="disabled"
           @blur="emit('save', 'RunTimesLimit', draft.runTimesLimit)"
@@ -120,7 +118,6 @@ const transitionOptions = computed(() => [
         <a-select
           :value="accountSwitchMethod"
           :options="accountSwitchOptions"
-          size="large"
           style="width: 100%"
           :disabled="disabled"
           @change="(next: string) => emit('accountSwitch', next)"
@@ -137,7 +134,6 @@ const transitionOptions = computed(() => [
         <a-select
           :value="taskTransitionMethod"
           :options="transitionOptions"
-          size="large"
           style="width: 100%"
           :disabled="disabled"
           @change="(next: string) => emit('save', 'TaskTransitionMethod', next)"

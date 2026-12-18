@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { type BasicInfoExtraField, BasicInfoBlock, ConfigSourceBlock, GameBindingBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
-import { ImportOutlined } from '@ant-design/icons-vue'
-import { FieldLabelWithHint, SectionCard, SwitchTile } from '@auto-mas/ui'
+import { HistoryOutlined, ImportOutlined } from '@ant-design/icons-vue'
+import { SectionCard, SwitchTile } from '@auto-mas/ui'
+import MaaEndCollectSection from './MaaEndCollectSection.vue'
 import ConfigField from '../script/ConfigField.vue'
 import MaaEndSanitySection from './MaaEndSanitySection.vue'
+import { taskTabSnapshots } from './taskTabSnapshots'
 import { usePanel, type PluginPanelContext } from '@auto-mas/host'
 import { assertSaved, panelChanges, translate, type ConfigValue } from '../../shared/fields'
 import { useOperationStatus } from '../../shared/operations'
 import { editorRequest, loadOptions } from '../../shared/api'
-import { choices, rewardTasks, taskGroups, type ResourceOptions, type RouteGroup } from '../../shared/options'
+import { choices, rewardTasks, taskGroups, type ResourceOptions } from '../../shared/options'
 import type { UserContext } from '../../shared/types'
 
 const props = defineProps<{ panel: PluginPanelContext }>()
@@ -27,7 +29,7 @@ const canImportNative = computed(() =>
     hint => 'field' in hint && hint.field === 'import_native' && 'editable' in hint && hint.editable
   )
 )
-const selectedGroupKey = ref('Infrastructure')
+const selectedGroupKey = ref('ProtocolSpace')
 let contextRevision = 0
 let optionsPath: string | null = null
 const info = computed(() => config.value.info ?? {})
@@ -51,12 +53,8 @@ const visibleTaskGroups = computed(() =>
     .filter(({ names }) => names.length)
 )
 
-const selectedGroup = computed(() =>
-  visibleTaskGroups.value.find(({ group }) => group === selectedGroupKey.value) ??
-  visibleTaskGroups.value[0]
-)
-
-const dailyTasks = [...Object.values(taskGroups).flat(), 'ProtocolSpace', 'AutoEssence']
+const sanityTasks = ['ProtocolSpace', 'AutoEssence']
+const fixedOnce = ['AutoCollect', 'SeizeDeliveryJobs']
 /**
  * 每日限次列表是 JSON 字符串。载荷坏了要让用户看见而不是当成空表，
  * 否则下一次保存会把整份列表清空。
@@ -69,16 +67,41 @@ const dailyState = computed<{ tasks: string[]; invalid: string }>(() => {
   } catch (cause) {
     return { tasks: [], invalid: cause instanceof Error ? cause.message : String(cause) }
   }
-  if (!Array.isArray(parsed)) return { tasks: [], invalid: raw }
-  return {
-    tasks: parsed.filter((item): item is string => typeof item === 'string' && item.length > 0),
-    invalid: '',
+  if (!Array.isArray(parsed) || !parsed.every(item => typeof item === 'string' && item.length)) {
+    return { tasks: [], invalid: raw }
   }
+  return { tasks: parsed, invalid: '' }
 })
 const dailyOnce = computed(() => dailyState.value.tasks)
-const dailyChoices = computed(() =>
-  choices([...new Set([...dailyTasks, ...dailyOnce.value])].filter(canConfigureTask), t)
+const dailyGroups = computed(() => [
+  ...visibleTaskGroups.value,
+  { group: 'sanityGroup', names: sanityTasks.filter(canConfigureTask) },
+].filter(group => group.names.length))
+const dailyNames = computed(() => dailyGroups.value.flatMap(group => group.names))
+const dailyCount = computed(() => dailyNames.value.filter(name => dailyOnce.value.includes(name)).length)
+const navigation = computed(() => [
+  { title: 'sanityGroup', items: sanityTasks.filter(canConfigureTask) },
+  { title: 'routineGroup', items: [
+    ...visibleTaskGroups.value.map(item => item.group),
+    ...fixedOnce.filter(canConfigureTask),
+  ] },
+  { title: 'executionRules', items: dailyNames.value.length ? ['dailyLimits'] : [] },
+].filter(group => group.items.length))
+const active = computed(() => {
+  const keys = navigation.value.flatMap(group => group.items)
+  return keys.includes(selectedGroupKey.value) ? selectedGroupKey.value : keys[0]
+})
+const showTaskConfig = computed(() =>
+  Boolean(context.value && info.value.if_quick_config && supported.value && active.value)
 )
+const showImport = computed(() => Boolean(context.value?.path && canImportNative.value))
+const selectedGroup = computed(() => visibleTaskGroups.value.find(item => item.group === active.value))
+function counter(key: string) {
+  if (key === 'dailyLimits') return dailyState.value.invalid ? '!' : String(dailyCount.value)
+  const group = visibleTaskGroups.value.find(item => item.group === key)
+  return group ? enabledCount(group.names) + ' / ' + group.names.length : ''
+}
+
 const extraFields = computed<BasicInfoExtraField[]>(() => {
   const fields = [
     {
@@ -135,7 +158,15 @@ async function reload(force = false) {
 }
 
 // 服务端上下文只在读取配置后更新，编辑中的任务和来源直接从面板草稿读取。
-watch(panel.configRevision, () => void reload(), { immediate: true })
+const savedTabs = shallowRef<Record<string, string>>({})
+const currentTabs = computed(() => taskTabSnapshots(config.value))
+function isTabDirty(key: string) {
+  return currentTabs.value[key] !== savedTabs.value[key]
+}
+watch(panel.configRevision, () => {
+  savedTabs.value = taskTabSnapshots(config.value)
+  void reload()
+}, { immediate: true })
 onScopeDispose(() => {
   contextRevision += 1
 })
@@ -145,7 +176,14 @@ async function retry() {
   await reload(true)
 }
 
-function importConfig() {
+async function importConfig() {
+  const { confirmed } = await panel.confirm({
+    title: t('importConfig'),
+    message: t('importConfigConfirm'),
+    danger: true,
+  })
+  if (!confirmed || disabled.value || panel.nativeSessionActive?.value || !canImportNative.value) return
+
   return runOperation(async () => {
     importLoading.value = true
     try {
@@ -180,15 +218,12 @@ function enabledCount(names: string[]) {
   return names.filter(name => task.value[`If${name}`] === true).length
 }
 
-function saveDailyOnce(next: ConfigValue) {
-  const selected = (next as string[] | null) ?? []
-  const merged = cloudWeb.value
-    ? [
-        ...dailyOnce.value.filter(name => !canConfigureTask(name) || selected.includes(name)),
-        ...selected.filter(name => !dailyOnce.value.includes(name)),
-      ]
-    : selected
-  return save('DailyOnceTasks', JSON.stringify(merged))
+function toggleDaily(name: string, checked: boolean) {
+  if (dailyState.value.invalid) return
+  // 仅切换当前任务，保留 CloudWeb 隐藏任务和旧配置项。
+  const next = dailyOnce.value.filter(item => item !== name)
+  if (checked) next.push(name)
+  return save('DailyOnceTasks', JSON.stringify(next))
 }
 
 /**
@@ -210,32 +245,6 @@ function saveProtocol(field: string, next: ConfigValue) {
   return edit(changes)
 }
 
-function routeValues(group: RouteGroup) {
-  return (
-    (task.value[group.configKey] as string[] | null) ??
-    (resources.value?.autoCollectGroups ?? [])
-      .filter(item => item.configKey === group.configKey)
-      .flatMap(item => item.defaultCases)
-  )
-}
-
-function selectedRoutes(group: RouteGroup) {
-  const values = routeValues(group)
-  return group.options.map(option => option.value).filter(value => values.includes(value))
-}
-
-function saveRoutes(group: RouteGroup, selected: string[]) {
-  const existing = new Set(group.options.map(option => option.value))
-  const next = [
-    ...new Set([...routeValues(group).filter(value => !existing.has(value)), ...selected]),
-  ]
-  return save(group.configKey, next)
-}
-
-function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
-  const selected = selectedRoutes(group)
-  return saveRoutes(group, enabled ? [...selected, value] : selected.filter(item => item !== value))
-}
 </script>
 
 <template>
@@ -244,7 +253,7 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
 
     <GameBindingBlock v-if="!cloudWeb" :panel="panel" />
 
-    <a-form layout="vertical" :colon="false" class="maaend-config-source">
+    <div class="maaend-config-source">
       <ConfigSourceBlock
         :panel="panel"
         :quick-config-readonly="!supported && !info.if_quick_config"
@@ -252,7 +261,8 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
         :quick-config-binding="{ group: 'info', field: 'if_quick_config' }"
       />
       <a-button
-        v-if="context?.path && canImportNative"
+        v-if="!showTaskConfig && showImport"
+        class="fallback-import"
         :disabled="disabled || panel.nativeSessionActive?.value"
         :loading="importLoading"
         @click="importConfig"
@@ -260,7 +270,7 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
         <template #icon><ImportOutlined /></template>
         {{ t('importConfig') }}
       </a-button>
-    </a-form>
+    </div>
 
     <a-form layout="vertical" :colon="false" class="maaend-panel">
       <a-alert v-if="error" type="error" show-icon closable :message="error" @close="error = ''">
@@ -274,409 +284,247 @@ function toggleRoute(group: RouteGroup, value: string, enabled: boolean) {
       <a-alert v-else-if="resources && !supported" type="warning" show-icon :message="t('win32Only')" />
       <a-alert v-if="cloudWeb" type="info" show-icon :message="t('cloudWebAccountHint')" />
 
-      <template v-if="context && info.if_quick_config && supported">
-        <section v-if="selectedGroup || dailyChoices.length" class="task-config-section">
-          <h2 class="section-heading">{{ t('taskConfiguration') }}</h2>
-          <div v-if="selectedGroup" class="task-editor-layout">
-            <div class="task-list-column">
-              <div class="column-header">{{ t('taskGroups') }}</div>
-              <div class="task-group-list" role="group" :aria-label="t('taskGroups')">
-                <button
-                  v-for="{ group, names } in visibleTaskGroups"
-                  :key="group"
-                  type="button"
-                  class="task-group-row"
-                  :class="{ 'task-group-selected': group === selectedGroup.group }"
-                  :aria-pressed="group === selectedGroup.group"
-                  @click="selectedGroupKey = group"
-                >
-                  <span class="task-title">{{ t(group) }}</span>
-                  <span class="group-count">{{ enabledCount(names) }} / {{ names.length }}</span>
+      <SectionCard v-if="showTaskConfig" variant="plain" :title="t('taskConfiguration')">
+        <template v-if="showImport || panel.hasBackupTargets?.value" #actions>
+          <a-space>
+            <a-button
+              v-if="showImport"
+              size="small"
+              :disabled="disabled || panel.nativeSessionActive?.value"
+              :loading="importLoading"
+              @click="importConfig"
+            >
+              <template #icon><ImportOutlined /></template>
+              {{ t('importConfig') }}
+            </a-button>
+            <a-button
+              v-if="panel.hasBackupTargets?.value"
+              size="small"
+              :disabled="disabled"
+              @click="panel.openRestoreModal?.()"
+            >
+              <template #icon><HistoryOutlined /></template>
+              {{ t('configRestoreTitle') }}
+            </a-button>
+          </a-space>
+        </template>
+        <div class="workbench">
+          <div class="layout">
+            <nav :aria-label="t('taskGroups')">
+              <section v-for="group in navigation" :key="group.title">
+                <h3 class="maaend-sub-title">{{ t(group.title) }}</h3>
+                <button v-for="key in group.items" :key="key" type="button"
+                  :aria-pressed="active === key" @click="selectedGroupKey = key">
+                  {{ t(key) }}
+                  <span class="nav-meta">
+                    <a-badge v-if="isTabDirty(key)" status="warning" :title="t('unsavedChanges')" />
+                    <small v-if="counter(key)">{{ counter(key) }}</small>
+                  </span>
                 </button>
-              </div>
-            </div>
-            <div class="task-option-column">
-              <div class="column-header">
-                <span>{{ t(selectedGroup.group) }}</span>
-                <a-tooltip v-if="selectedGroup.names.length > 1" :title="t('enableTaskGroup')">
-                  <a-switch
-                    size="small"
-                    :checked="enabledCount(selectedGroup.names) === selectedGroup.names.length"
-                    :disabled="disabled"
-                    :aria-label="t('enableTaskGroup')"
-                    @change="(next: boolean) => saveGroup(selectedGroup.names, next)"
-                  />
-                </a-tooltip>
-              </div>
-              <div class="task-option-panel">
-                <a-tooltip
-                  v-for="name in selectedGroup.names"
-                  :key="name"
-                  :title="t(task['If' + name] === true ? 'taskRuns' : 'taskSkipped')"
-                >
-                  <SwitchTile
-                    :title="t(name)"
-                    :checked="task['If' + name] === true"
-                    :disabled="disabled"
-                    @update:checked="(next: boolean) => save('If' + name, next)"
-                  />
-                </a-tooltip>
-              </div>
+              </section>
+            </nav>
+            <div class="editor maaend-section-stack">
+              <MaaEndSanitySection
+                v-if="context && sanityTasks.includes(active)"
+                :key="active"
+                :protocol="active === 'ProtocolSpace'"
+                :panel="panel"
+                :context="context"
+                :resources="resources"
+                :disabled="disabled"
+                :t="t"
+                @save="save"
+                @save-protocol="saveProtocol"
+                @save-info="saveInfo"
+                @reload="retry"
+              />
+              <template v-else-if="selectedGroup">
+                <header>
+                  <strong>{{ t(active) }}</strong>
+                  <a-tag color="blue">{{ counter(active) }}</a-tag>
+                  <a-space>
+                    <a-button size="small" :disabled="disabled" @click="saveGroup(selectedGroup.names, true)">
+                      {{ t('enableAll') }}
+                    </a-button>
+                    <a-button size="small" :disabled="disabled" @click="saveGroup(selectedGroup.names, false)">
+                      {{ t('disableAll') }}
+                    </a-button>
+                  </a-space>
+                </header>
+                <div class="tiles">
+                  <SwitchTile v-for="name in selectedGroup.names" :key="name"
+                    :title="t(name)" :checked="task['If' + name] === true" :disabled="disabled"
+                    @update:checked="save('If' + name, $event)" />
+                </div>
+              </template>
+              <MaaEndCollectSection v-else-if="active === 'AutoCollect'"
+                :panel="panel" :resources="resources" :disabled="disabled" :t="t" @save="save" />
+              <template v-else-if="active === 'SeizeDeliveryJobs'">
+                <SwitchTile :title="t(active)" :description="t('fixedOnce') + ' · ' + t('seizeDeliveryHint')"
+                  :checked="task.IfSeizeDeliveryJobs === true" :disabled="disabled"
+                  @update:checked="save('IfSeizeDeliveryJobs', $event)" />
+                <a-row v-if="task.IfSeizeDeliveryJobs" :gutter="24">
+                  <a-col :xs="24" :sm="12">
+                    <ConfigField
+                      :label="t('SeizeDeliveryJobsReward')"
+                      type="number"
+                      :min="0"
+                      :max="9999"
+                      :step="0.1"
+                      :value="task.SeizeDeliveryJobsReward"
+                      :disabled="disabled"
+                      @change="save('SeizeDeliveryJobsReward', $event)"
+                    />
+                  </a-col>
+                  <a-col :xs="24" :sm="12">
+                    <ConfigField
+                      :label="t('SeizeDeliveryJobsCommissionSource')"
+                      :options="choices(['Unlimited', 'WulingCity', 'TestArea'], t)"
+                      :value="task.SeizeDeliveryJobsCommissionSource"
+                      :disabled="disabled"
+                      @change="save('SeizeDeliveryJobsCommissionSource', $event)"
+                    />
+                  </a-col>
+                </a-row>
+              </template>
+              <template v-else-if="active === 'dailyLimits'">
+                <strong>{{ t(active) }}</strong>
+                <p class="maaend-hint">{{ t('limitsHint') }}</p>
+                <a-alert v-if="dailyState.invalid" type="error" show-icon
+                  :message="t('DailyOnceTasks') + ': ' + dailyState.invalid" />
+                <template v-else>
+                  <section v-for="{ group, names } in dailyGroups" :key="group">
+                    <h3 class="maaend-sub-title">{{ t(group) }}</h3>
+                    <div class="check-grid">
+                      <a-checkbox v-for="name in names" :key="name" :disabled="disabled"
+                        :checked="dailyOnce.includes(name)" @change="toggleDaily(name, $event.target.checked)">
+                        {{ t(name) }}
+                      </a-checkbox>
+                    </div>
+                  </section>
+                </template>
+                <p v-if="fixedOnce.some(canConfigureTask)" class="maaend-hint">
+                  {{ t('fixedOnce') }} · {{ fixedOnce.filter(canConfigureTask).map(name => t(name)).join(' / ') }}
+                </p>
+              </template>
             </div>
           </div>
-
-          <a-collapse v-if="dailyChoices.length" :bordered="false" class="daily-limits">
-            <a-collapse-panel key="limits" :header="t('dailyLimits')">
-              <a-alert
-                v-if="dailyState.invalid"
-                type="error"
-                show-icon
-                :message="`${t('DailyOnceTasks')}: ${dailyState.invalid}`"
-              />
-              <ConfigField
-                v-else
-                :label="t('DailyOnceTasks')"
-                :value="dailyOnce.filter(canConfigureTask)"
-                :groups="[{ label: t('tasks'), value: 'tasks', options: dailyChoices }]"
-                :disabled="disabled"
-                @change="saveDailyOnce"
-              />
-            </a-collapse-panel>
-          </a-collapse>
-        </section>
-
-        <MaaEndSanitySection
-          :panel="panel"
-          :context="context"
-          :resources="resources"
-          :disabled="disabled"
-          :can-configure="canConfigureTask"
-          :t="t"
-          @save="save"
-          @save-protocol="saveProtocol"
-          @save-info="saveInfo"
-          @reload="retry"
-        />
-
-        <SectionCard v-if="canConfigureTask('AutoCollect')" variant="plain" :title="t('AutoCollect')">
-          <a-row :gutter="24" align="middle">
-            <a-col :xs="24" :sm="10">
-              <a-form-item>
-                <template #label>
-                  <FieldLabelWithHint :text="t('AutoCollect')" :hint="t('autoCollectHint')" variant="form" />
-                </template>
-                <a-switch
-                  :checked="task.IfAutoCollect === true"
-                  :disabled="disabled"
-                  :aria-label="t('AutoCollect')"
-                  @change="(next: boolean) => save('IfAutoCollect', next)"
-                />
-              </a-form-item>
-            </a-col>
-            <a-col v-if="task.IfAutoCollect" :xs="24" :sm="14">
-              <a-form-item>
-                <template #label>
-                  <FieldLabelWithHint
-                    :text="t('AutoCollectMode')"
-                    :hint="t(task.AutoCollectMode === 'Concentrated' ? 'collectConcentratedHint' : 'collectDistributedHint')"
-                    variant="form"
-                  />
-                </template>
-                <a-select
-                  :options="choices(['Distributed', 'Concentrated'], t)"
-                  :value="task.AutoCollectMode"
-                  :disabled="disabled"
-                  @change="(next: string) => save('AutoCollectMode', next)"
-                />
-              </a-form-item>
-            </a-col>
-          </a-row>
-
-          <template v-if="task.IfAutoCollect">
-            <a-form-item>
-              <a-alert type="info" show-icon :message="t('collectInventoryHint')" />
-            </a-form-item>
-            <a-alert v-if="!resources?.autoCollectGroups.length" type="warning" show-icon :message="t('routesUnavailable')" />
-            <div v-else class="route-panel-list">
-              <div
-                v-for="group in resources.autoCollectGroups"
-                :key="`${group.configKey}:${group.regionLabel}:${group.value}`"
-                class="route-panel"
-              >
-                <div class="route-panel-header">
-                  <span class="route-panel-name">{{ [group.regionLabel, group.label].filter(Boolean).join(' · ') }}</span>
-                  <span class="route-panel-count">{{ t('routeSelectedCount', { n: selectedRoutes(group).length, m: group.options.length }) }}</span>
-                  <span class="route-panel-actions">
-                    <a-button type="link" size="small" :disabled="disabled" @click="saveRoutes(group, group.options.map(option => option.value))">
-                      {{ t('selectAllRoutes') }}
-                    </a-button>
-                    <a-button type="link" size="small" :disabled="disabled" @click="saveRoutes(group, [])">{{ t('clearRoutes') }}</a-button>
-                  </span>
-                </div>
-                <div class="route-card-grid">
-                  <a-checkbox
-                    v-for="option in group.options"
-                    :key="option.value"
-                    class="route-card"
-                    :checked="routeValues(group).includes(option.value)"
-                    :disabled="disabled"
-                    @change="toggleRoute(group, option.value, $event.target.checked)"
-                  >
-                    <span class="route-card-label">{{ option.label }}</span>
-                  </a-checkbox>
-                </div>
-              </div>
-            </div>
-          </template>
-        </SectionCard>
-
-        <SectionCard v-if="canConfigureTask('SeizeDeliveryJobs')" variant="plain" :title="t('Delivery')">
-          <a-form-item>
-            <template #label>
-              <FieldLabelWithHint :text="t('SeizeDeliveryJobs')" :hint="t('seizeDeliveryHint')" variant="form" />
-            </template>
-            <a-switch
-              :checked="task.IfSeizeDeliveryJobs === true"
-              :disabled="disabled"
-              :aria-label="t('SeizeDeliveryJobs')"
-              @change="(next: boolean) => save('IfSeizeDeliveryJobs', next)"
-            />
-          </a-form-item>
-          <a-row v-if="task.IfSeizeDeliveryJobs" :gutter="24">
-            <a-col :xs="24" :sm="12">
-              <ConfigField
-                :label="t('SeizeDeliveryJobsReward')"
-                type="number"
-                :min="0"
-                :max="9999"
-                :step="0.1"
-                :value="task.SeizeDeliveryJobsReward"
-                :disabled="disabled"
-                @change="save('SeizeDeliveryJobsReward', $event)"
-              />
-            </a-col>
-            <a-col :xs="24" :sm="12">
-              <ConfigField
-                :label="t('SeizeDeliveryJobsCommissionSource')"
-                :options="choices(['Unlimited', 'WulingCity', 'TestArea'], t)"
-                :value="task.SeizeDeliveryJobsCommissionSource"
-                :disabled="disabled"
-                @change="save('SeizeDeliveryJobsCommissionSource', $event)"
-              />
-            </a-col>
-          </a-row>
-        </SectionCard>
-      </template>
+        </div>
+      </SectionCard>
     </a-form>
 
-    <a-collapse :bordered="false">
-      <a-collapse-panel key="script" :header="t('extraScripts')">
-        <ScriptHooksBlock :panel="panel" />
-      </a-collapse-panel>
-      <a-collapse-panel key="notify" :header="t('notificationSettings')">
-        <NotifyBlock :panel="panel" />
-      </a-collapse-panel>
-    </a-collapse>
+    <ScriptHooksBlock :panel="panel" />
+    <NotifyBlock :panel="panel" />
   </div>
 </template>
 
 <style scoped>
-.task-config-section {
-  container-type: inline-size;
-  margin-bottom: 16px;
-}
-.task-editor-layout {
+.maaend-page { gap: 16px; }
+.maaend-config-source :deep(.config-info-section) { margin-bottom: 0; }
+.fallback-import { margin-top: 12px; }
+.maaend-page > :deep(.ui-section-card--plain) { margin-bottom: 0; }
+.workbench, .editor { container-type: inline-size; }
+.layout {
   display: grid;
-  grid-template-columns: 184px minmax(0, 1fr);
-  align-items: start;
-  gap: 16px;
+  grid-template-columns: clamp(220px, 20%, 260px) minmax(0, 1fr);
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 12px;
 }
-.task-list-column,
-.task-option-column {
+nav {
+  border-right: 1px solid var(--ant-color-border-secondary);
+  background: var(--ant-color-fill-quaternary);
+  border-radius: 12px 0 0 12px;
+  padding: 16px 14px;
+}
+nav section {
   display: flex;
   flex-direction: column;
-  min-width: 0;
+  gap: 4px;
 }
-.column-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  min-height: 24px;
-  margin-bottom: 8px;
-  color: var(--ant-color-text);
-  font-size: 14px;
+nav section + section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ant-color-border-secondary);
+}
+nav h3 {
+  margin: 0 0 6px;
+  padding-inline: 14px;
+  font-size: 12px;
   font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ant-color-text-tertiary);
 }
-.task-group-list {
-  overflow: hidden;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 8px;
-  background: var(--ant-color-bg-container);
-}
-.task-option-panel {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+nav button, header {
+  display: flex;
+  align-items: center;
   gap: 8px;
 }
-.group-count {
-  flex-shrink: 0;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--ant-color-text-tertiary);
+nav button {
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: 8px;
+  padding: 10px 14px;
+  background: transparent;
+  color: var(--ant-color-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  text-align: start;
+  overflow-wrap: anywhere;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+nav button:hover { background: var(--ant-color-fill-tertiary); }
+nav button[aria-pressed=true] {
+  border-left-color: var(--ant-color-primary);
+  color: var(--ant-color-primary);
+  background: var(--ant-color-primary-bg-hover, var(--ant-color-primary-bg));
+  font-weight: 600;
+}
+.nav-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+small {
+  font-size: 13px;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.task-group-row {
+.editor { padding: 20px 24px; min-width: 0; }
+/* 仅网格内的任务开关需要宿主的等高样式。 */
+.editor > :deep(.switch-tile) {
   width: 100%;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 6px 12px;
-  border: none;
-  border-bottom: 1px solid var(--ant-color-border-secondary);
-  background: var(--ant-color-bg-container);
-  color: var(--ant-color-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 0.2s ease;
+  max-width: 600px;
+  box-sizing: border-box;
+  height: auto;
+  flex: 0 0 auto;
 }
-.task-group-row {
-  min-height: 56px;
-}
-.task-group-row:last-child {
-  border-bottom: none;
-}
-.task-group-row:hover {
-  background: var(--ant-color-fill-quaternary);
-}
-.task-group-selected,
-.task-group-selected:hover {
-  padding-left: 9px;
-  border-left: 3px solid var(--ant-color-primary);
-  background: var(--ant-color-primary-bg);
-}
-.task-title {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-weight: 600;
-}
-.task-group-row:focus-visible {
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: -2px;
-}
-@container (max-width: 1200px) {
-  .task-option-panel {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-@container (max-width: 960px) {
-  .task-option-panel {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@container (max-width: 640px) {
-  .task-editor-layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
-  }
-  .task-group-list {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@container (max-width: 420px) {
-  .task-option-panel {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.section-heading {
-  font-size: 18px;
-  font-weight: 600;
-  margin: 0 0 12px;
-}
-.daily-limits {
-  margin-top: 16px;
-}
-.maaend-config-source > .ant-btn {
-  margin: 0 16px 12px;
-}
-.route-panel-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: 100%;
-}
-
-.route-panel {
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 8px;
-  padding: 12px 16px 16px;
-}
-
-.route-panel-header {
-  flex-wrap: wrap;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.route-panel-name {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ant-color-text);
-}
-
-.route-panel-count {
-  font-size: 12px;
-  color: var(--ant-color-text-secondary);
-}
-
-.route-panel-actions {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-}
-
-.route-card-grid {
+.editor > :deep(.ant-form-item) { margin-bottom: 0; }
+.editor > :deep(:is(.fields, .ant-row) .ant-form-item) { margin-bottom: 12px; }
+header { width: 100%; flex-wrap: wrap; }
+header > :last-child { margin-inline-start: auto; }
+.tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
-  gap: 8px;
-  width: 100%;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+  gap: 12px;
 }
-
-.route-card {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  min-height: 44px;
-  padding: 6px 12px;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 8px;
-  background: var(--ant-color-bg-container);
-  transition: background-color 0.2s ease;
+.check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
 }
-
-.route-card:hover:not(.ant-checkbox-wrapper-disabled) {
-  background: var(--ant-color-fill-quaternary);
-}
-
-.route-card:focus-within {
-  outline: 2px solid var(--ant-color-primary);
-  outline-offset: -2px;
-}
-
-.route-card.ant-checkbox-wrapper-disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-.route-card-label {
-  min-width: 0;
-  overflow-wrap: anywhere;
+.check-grid > * { margin-inline-start: 0; }
+@container (max-width: 660px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  nav {
+    border-right: 0;
+    border-bottom: 1px solid var(--ant-color-border-secondary);
+    border-radius: 12px 12px 0 0;
+  }
+  nav section { display: grid; grid-template-columns: 1fr 1fr; }
+  nav h3 { grid-column: 1 / -1; }
+  nav section + section { margin-top: 10px; padding-top: 8px; }
+  .editor { padding: 16px; }
 }
 </style>

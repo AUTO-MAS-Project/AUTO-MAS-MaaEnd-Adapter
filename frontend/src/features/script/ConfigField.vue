@@ -127,7 +127,6 @@ function handleMultiSelect(next: unknown) {
     <a-select
       v-if="groups"
       mode="multiple"
-      size="large"
       :value="multiValue"
       :placeholder="placeholder"
       :disabled="disabled"
@@ -151,7 +150,6 @@ function handleMultiSelect(next: unknown) {
 
     <a-select
       v-else-if="options"
-      size="large"
       :value="selectValue"
       :placeholder="placeholder"
       :disabled="disabled"
@@ -169,7 +167,6 @@ function handleMultiSelect(next: unknown) {
     <a-input-number
       v-else-if="type === 'number'"
       v-model:value="numberDraft"
-      size="large"
       :min="min"
       :max="max"
       :step="step"
@@ -183,7 +180,6 @@ function handleMultiSelect(next: unknown) {
     <a-input-password
       v-else-if="type === 'password'"
       v-model:value="passwordDraft"
-      size="large"
       :placeholder="placeholder"
       :disabled="disabled"
       @blur="commitPassword"
@@ -193,7 +189,6 @@ function handleMultiSelect(next: unknown) {
     <a-input
       v-else
       v-model:value="textDraft"
-      size="large"
       :placeholder="placeholder"
       :disabled="disabled"
       allow-clear

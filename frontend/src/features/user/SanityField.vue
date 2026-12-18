@@ -121,9 +121,7 @@ function withSaved(options: Option[], saved: string): Option[] {
 
 <template>
   <template v-if="readOnly">
-    <a-form-item v-if="summary !== undefined" :label="t(field === 'CurrentTask' ? taskField : field)">
-      <div class="plan-mode-display">{{ summary || '—' }}</div>
-    </a-form-item>
+    <span v-if="summary !== undefined">{{ summary || '—' }}</span>
   </template>
   <ConfigField
     v-else-if="field === 'SanityTaskType'"
@@ -144,15 +142,17 @@ function withSaved(options: Option[], saved: string): Option[] {
     @change="emit('change', field, $event)"
   />
   <template v-else-if="field === 'CurrentTask'">
-    <ConfigField
-      v-if="type === 'Essence' && menu === 'Target'"
-      :label="t(taskField)"
-      :value="weapons"
-      :groups="weaponGroups"
-      :disabled="disabled || !resources"
-      :compact="compact"
-      @change="emit('change', taskField, $event)"
-    />
+    <slot v-if="type === 'Essence' && menu === 'Target'" name="weapons"
+      :groups="weaponGroups" :weapons="weapons">
+      <ConfigField
+        :label="t(taskField)"
+        :value="weapons"
+        :groups="weaponGroups"
+        :disabled="disabled || !resources"
+        :compact="compact"
+        @change="emit('change', taskField, $event)"
+      />
+    </slot>
     <ConfigField
       v-else-if="taskApplicable || compact"
       :label="t(taskField)"
@@ -174,12 +174,3 @@ function withSaved(options: Option[], saved: string): Option[] {
     @change="emit('change', field, $event)"
   />
 </template>
-
-<style scoped>
-.plan-mode-display {
-  min-height: 32px;
-  display: flex;
-  align-items: center;
-  color: var(--ant-color-text-secondary);
-}
-</style>

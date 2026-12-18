@@ -117,7 +117,6 @@ const pathPlaceholder = computed(() =>
         <a-select
           :value="launchMode"
           :options="launchModeOptions"
-          size="large"
           style="width: 100%"
           :disabled="disabled"
           :loading="capabilitiesLoading"
@@ -135,12 +134,11 @@ const pathPlaceholder = computed(() =>
         <template #label>
           <span class="maaend-form-label">{{ t('launcherPath') }}</span>
         </template>
-        <a-space-compact v-if="usesMasLauncher || source === 'manual'" block size="large">
+        <a-space-compact v-if="usesMasLauncher || source === 'manual'" block>
           <a-input
             :value="path"
             :title="path"
             :placeholder="pathPlaceholder"
-            size="large"
             readonly
             :disabled="disabled || !canConfigureLauncher"
             :aria-label="t('launcherPath')"
@@ -152,7 +150,6 @@ const pathPlaceholder = computed(() =>
               !canConfigureLauncher ||
               (usesMasLauncher && source === 'auto' && !canDetect)
             "
-            size="large"
             @click="refreshing ? emit('refresh') : emit('selectFile')"
           >
             <template #icon>
