@@ -35,7 +35,9 @@ const rowClass = (row: PlanRow) => row.slot === props.currentSlot ? 'current-slo
                 <TaskState :value="record.overrides['If' + name]" :disabled="disabled" :t="t"
                   @change="emit('override', record.slot, { ['If' + name]: $event })" />
               </div>
-              <a-button size="small" :disabled="disabled || !record.count" @click="emit('override', record.slot, null)">
+              <a-button size="small"
+                :disabled="disabled || !quickTasks.some(name => record.overrides['If' + name] != null)"
+                @click="emit('override', record.slot, Object.fromEntries(quickTasks.map(name => ['If' + name, null])))">
                 {{ t('inheritAll') }}
               </a-button>
             </div>

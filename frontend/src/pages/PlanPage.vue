@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowReactive, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { usePanel, type PluginPanelContext } from '@auto-mas/host'
 import { ReloadOutlined } from '@ant-design/icons-vue'
 import { SectionCard } from '@auto-mas/ui'
@@ -39,14 +39,19 @@ const currentSlot = computed(() => {
 })
 
 let revision = 0
+onScopeDispose(() => { revision++ })
 function refresh() {
   const request = ++revision
   return runOperation(async () => {
-    const next = await editorRequest<PlanContext>(panel)
-    if (request !== revision) return
-    context.value = next
-    const options = await loadOptions(panel)
-    if (request === revision) resources.value = options
+    try {
+      const next = await editorRequest<PlanContext>(panel)
+      if (request !== revision) return
+      context.value = next
+      const options = await loadOptions(panel)
+      if (request === revision) resources.value = options
+    } catch (cause) {
+      if (request === revision) report(cause)
+    }
   })
 }
 watch([() => config.value.Info?.Mode, () => config.value.Info?.RotateDays], refresh, { immediate: true })

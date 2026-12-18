@@ -36,6 +36,10 @@ const unknown = computed(() =>
 )
 const drafts = reactive<Partial<Record<string, string | null>>>({})
 const remembered = new Map<string, string>()
+watch(() => props.panel.configRevision.value, () => {
+  for (const key of Object.keys(drafts)) delete drafts[key]
+  remembered.clear()
+})
 const search = ref('')
 const plannedOnly = ref(false)
 const activeTab = ref<string>(INVENTORY_CATEGORIES[0].key)

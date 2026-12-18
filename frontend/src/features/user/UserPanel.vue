@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { type BasicInfoExtraField, BasicInfoBlock, ConfigSourceBlock, GameBindingBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
-import { HistoryOutlined, ImportOutlined } from '@ant-design/icons-vue'
-import { SectionCard, SwitchTile } from '@auto-mas/ui'
+import { CalendarOutlined, HistoryOutlined, ImportOutlined } from '@ant-design/icons-vue'
+import { FieldLabelWithHint, SectionCard, SwitchTile } from '@auto-mas/ui'
 import MaaEndCollectSection from './MaaEndCollectSection.vue'
 import ConfigField from '../script/ConfigField.vue'
 import MaaEndSanitySection from './MaaEndSanitySection.vue'
@@ -33,6 +33,44 @@ const selectedGroupKey = ref('ProtocolSpace')
 let contextRevision = 0
 let optionsPath: string | null = null
 const info = computed(() => config.value.info ?? {})
+const taskPlan = computed(() => String(info.value.task_plan ?? 'Fixed'))
+const taskPlanEnabled = computed(() => taskPlan.value !== 'Fixed')
+const taskPlanChoices = computed(() => {
+  const hint = panel.groups.value
+    .find(group => group.name === 'info')
+    ?.hints.find(item => 'field' in item && item.field === 'task_plan')
+  return (hint?.options ?? [])
+    .filter(({ value }) => value !== 'Fixed')
+    .map(({ value, label }) => ({ value: String(value), label: label ?? String(value) }))
+})
+const taskPlanSelectOptions = computed(() => {
+  const choices = taskPlanChoices.value
+  if (taskPlanEnabled.value && !choices.some(option => option.value === taskPlan.value)) {
+    return [{ value: taskPlan.value, label: taskPlan.value }, ...choices]
+  }
+  return choices
+})
+const lastTaskPlan = ref('')
+watch(() => panel.target.userId, () => { lastTaskPlan.value = '' })
+
+function toggleTaskPlan(enabled: boolean) {
+  const choices = taskPlanChoices.value
+  if (!enabled) {
+    if (choices.some(option => option.value === taskPlan.value)) lastTaskPlan.value = taskPlan.value
+    return saveInfo('task_plan', 'Fixed')
+  }
+  const next = choices.find(option => option.value === lastTaskPlan.value)?.value ?? choices[0]?.value
+  if (next) return saveInfo('task_plan', next)
+}
+
+function openPlans() {
+  window.location.hash = '#/plans'
+}
+
+function openPlan(planId: string) {
+  window.location.hash = `#/plans?planId=${encodeURIComponent(planId)}`
+}
+
 const task = computed(() => config.value.Task ?? {})
 const cloudWeb = computed(() => context.value?.controller === 'CloudWeb')
 const supported = computed(
@@ -205,7 +243,7 @@ function save(field: string, next: ConfigValue) {
   return edit([{ group: 'Task', field, value: next }])
 }
 
-function saveInfo(field: 'sanity_strategy' | 'sanity_mode' | 'auto_essence_mode', next: string) {
+function saveInfo(field: 'sanity_strategy' | 'sanity_mode' | 'auto_essence_mode' | 'task_plan', next: string) {
   return edit([{ group: 'info', field, value: next }])
 }
 
@@ -308,6 +346,24 @@ function saveProtocol(field: string, next: ConfigValue) {
             </a-button>
           </a-space>
         </template>
+        <div class="task-plan-bar">
+          <FieldLabelWithHint :text="t('taskPlan')" :hint="t('taskPlanHint')" variant="secondary" />
+          <a-switch size="small" :checked="taskPlanEnabled"
+            :disabled="disabled || (!taskPlanEnabled && !taskPlanChoices.length)"
+            @change="(checked: unknown) => toggleTaskPlan(Boolean(checked))" />
+          <template v-if="taskPlanEnabled">
+            <a-select size="small" :value="taskPlan" :options="taskPlanSelectOptions"
+              :disabled="disabled" class="task-plan-select"
+              @change="(next: string) => saveInfo('task_plan', next)" />
+            <a-button type="link" size="small" @click="openPlan(taskPlan)">
+              <template #icon><CalendarOutlined /></template>{{ t('viewPlan') }}
+            </a-button>
+          </template>
+          <span v-else-if="!taskPlanChoices.length" class="task-plan-empty">
+            {{ t('taskPlanEmpty') }}
+            <a-button type="link" size="small" class="task-plan-create" @click="openPlans">{{ t('createPlan') }}</a-button>
+          </span>
+        </div>
         <div class="workbench">
           <div class="layout">
             <nav :aria-label="t('taskGroups')">
@@ -421,6 +477,21 @@ function saveProtocol(field: string, next: ConfigValue) {
 <style scoped>
 .maaend-page { gap: 16px; }
 .maaend-config-source :deep(.config-info-section) { margin-bottom: 0; }
+.task-plan-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-bottom: 12px;
+}
+.task-plan-select { width: min(220px, 100%); }
+.task-plan-empty {
+  font-size: 12px;
+  color: var(--ant-color-text-tertiary);
+  display: inline-flex;
+  align-items: center;
+}
+.task-plan-create { padding-inline: 4px; height: auto; }
 .fallback-import { margin-top: 12px; }
 .maaend-page > :deep(.ui-section-card--plain) { margin-bottom: 0; }
 </style>

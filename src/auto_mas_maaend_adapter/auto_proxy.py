@@ -593,6 +593,7 @@ class AutoProxyTask(AutoProxyWorker):
         self.launcher_session_id = None
         self.launcher_owner: object = object()
         self.curdate = datetime.now(tz=UTC4).strftime("%Y-%m-%d")
+        self._plan_run_at: datetime | None = None
         self.auto_collect_run_at: datetime | None = None
         self.auto_collect_routes: dict[str, list[str]] = {}
 
@@ -1381,10 +1382,11 @@ class AutoProxyTask(AutoProxyWorker):
 
         # 快照不绑定账号，后续 commit 不会写回按日覆写项。
         account = self.cur_user_config
+        self._plan_run_at = datetime.now(tz=UTC4)
         values = account.Task.model_dump()
         values["sanity_strategy"] = account.info.sanity_strategy
         self._effective_task = _EffectiveTask.model_construct(
-            **(values | account.get_effective_day_overrides())
+            **(values | account.get_effective_day_overrides(self._plan_run_at))
         )
         if self.cur_user_config.info.if_quick_config:
             self._prepare_auto_collect_routes()
@@ -1503,13 +1505,16 @@ class AutoProxyTask(AutoProxyWorker):
         if task_name == "AutoEssence":
             return self.effective_task.IfAutoEssence and (
                 self.cur_user_config.info.auto_essence_mode == "Native"
-                or self.cur_user_config.get_effective_essence_task_key() is not None
+                or self.cur_user_config.get_effective_essence_task_key(
+                    self._plan_run_at
+                )
+                is not None
             )
         if not self.effective_task.IfProtocolSpace:
             return False
         if self.effective_sanity_strategy != "MAS":
             return True
-        key, _ = self.cur_user_config.get_effective_sanity_task_key()
+        key, _ = self.cur_user_config.get_effective_sanity_task_key(self._plan_run_at)
         return key["SanityTaskType"] != "Essence"
 
     async def _mark_daily_once_tasks_completed(
@@ -3045,14 +3050,18 @@ class AutoProxyTask(AutoProxyWorker):
             ):
                 if not inventory_sanity:
                     sanity_task_key, _ = (
-                        self.cur_user_config.get_effective_sanity_task_key()
+                        self.cur_user_config.get_effective_sanity_task_key(
+                            self._plan_run_at
+                        )
                     )
                     sanity_task_type = sanity_task_key["SanityTaskType"]
                 self._ensure_sanity_task(maaend_tasks, "ProtocolSpace")
             if self._quick_sanity_task_enabled("AutoEssence") and (
                 cloud_web_tasks is None or "AutoEssence" in cloud_web_tasks
             ):
-                essence_key = self.cur_user_config.get_effective_essence_task_key()
+                essence_key = self.cur_user_config.get_effective_essence_task_key(
+                    self._plan_run_at
+                )
                 if essence_key is not None:
                     self._ensure_sanity_task(maaend_tasks, "AutoEssence")
             # 两个原生任务在同一队列中运行，库存保持先于基质刷取。

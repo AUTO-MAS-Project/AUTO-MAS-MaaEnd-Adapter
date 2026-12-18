@@ -31,12 +31,13 @@ from auto_mas_core.host.config import (
     Virtual,
     virtual_field,
 )
+from auto_mas_core.host.config_types import JsonDictString, JsonListString
 from auto_mas_core.host.models_config_shared import (
     normalize_maaend_plan_key,
     schema_model,
 )
 from auto_mas_core.host.utils import constants as _utils_constants
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class PlanDaysConfig(PlanEntry):
@@ -68,9 +69,9 @@ class PlanDaysConfig(PlanEntry):
 
 
 class WeeklyKeyPlan(PlanDaysConfig):
-    def get_current_key(self):
+    def get_current_key(self, now: datetime | None = None):
         key = getattr(
-            self, self.current_group(datetime.now(tz=_utils_constants.UTC4))
+            self, self.current_group(now or datetime.now(tz=_utils_constants.UTC4))
         ).Key
         return key.model_dump(exclude_none=True)
 
@@ -125,7 +126,7 @@ class MaaEndDayOverrides(BaseModel):
     sanity_strategy: Optional[Literal["Inventory", "MAS", "Native"]] = None
     ProtocolSpaceObtainModeClaim: Optional[str] = None
     IfAutoUseSpMedication: Optional[bool] = None
-    SupplyPlanLimits: Optional[str] = None
+    SupplyPlanLimits: Optional[JsonDictString] = None
     IfAutoEssence: Optional[bool] = None
 
     IfDijiangRewards: Optional[bool] = None
@@ -153,7 +154,16 @@ class MaaEndDayOverrides(BaseModel):
     SeizeDeliveryJobsCommissionSource: Optional[
         Literal["Unlimited", "WulingCity", "TestArea"]
     ] = None
-    DailyOnceTasks: Optional[str] = None
+    DailyOnceTasks: Optional[JsonListString] = None
+
+    @field_validator("DailyOnceTasks", "SupplyPlanLimits", mode="wrap")
+    @classmethod
+    def validate_override_json(cls, value, handler):
+        # 宿主会将非法 JSON 替换为空容器，覆写时这会清空账号配置。
+        result = handler(value)
+        if result != value:
+            raise ValueError("任务覆写的 JSON 格式不正确")
+        return result
 
 
 class MaaEndPlanConfig(WeeklyKeyPlan):

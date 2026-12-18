@@ -37,12 +37,20 @@ def test_plan_preserves_explicit_overrides_and_legacy_slots():
     assert plan.get_current_overrides(datetime(2026, 12, 15)) == {}
     with pytest.raises(ValidationError, match="extra_forbidden"):
         MaaEndPlanConfig.model_validate({"Day31": {"Overrides": {"unknown": True}}})
+    with pytest.raises(ValidationError, match="DailyOnceTasks"):
+        MaaEndPlanConfig.model_validate(
+            {"ALL": {"Overrides": {"DailyOnceTasks": "not-json"}}}
+        )
+    with pytest.raises(ValidationError, match="SupplyPlanLimits"):
+        MaaEndPlanConfig.model_validate(
+            {"ALL": {"Overrides": {"SupplyPlanLimits": "[]"}}}
+        )
 
 
-def test_day_override_plan_priority(monkeypatch):
+def test_day_override_follows_task_plan_only(monkeypatch):
     plans = {
         name: MaaEndPlanConfig.model_validate(
-            {"ALL": {"Overrides": {"DailyOnceTasks": name}}}
+            {"ALL": {"Overrides": {"DailyOnceTasks": f'["{name}"]'}}}
         )
         for name in ("task", "sanity", "essence")
     }
@@ -57,12 +65,10 @@ def test_day_override_plan_priority(monkeypatch):
             }
         }
     )
-    assert user.get_effective_day_overrides() == {"DailyOnceTasks": "task"}
+    assert user.get_effective_day_overrides() == {"DailyOnceTasks": '["task"]'}
     del plans["task"]
-    assert user.get_effective_day_overrides() == {"DailyOnceTasks": "sanity"}
-    user.info.sanity_strategy = "Inventory"
-    assert user.get_effective_day_overrides() == {"DailyOnceTasks": "essence"}
-    del plans["essence"]
+    assert user.get_effective_day_overrides() == {}
+    user.info.task_plan = "Fixed"
     assert user.get_effective_day_overrides() == {}
 
 
