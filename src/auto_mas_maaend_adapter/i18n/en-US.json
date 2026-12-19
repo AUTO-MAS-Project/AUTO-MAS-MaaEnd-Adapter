@@ -336,6 +336,8 @@
   "plugins.maaend_adapter.config.Info.AutoEssenceMode.options.Fixed": "Fixed settings",
   "plugins.maaend_adapter.config.Info.AutoEssenceMode.options.Native": "MaaEnd native settings",
   "plugins.maaend_adapter.config.Notify.IfSendInventory.label": "Include material inventory in notifications",
+  "plugins.maaend_adapter.config.Notify.IfSendStatistic.label": "Send pull count",
+  "plugins.maaend_adapter.config.Notify.IfSendStatistic.tip": "Send the calculated pull count through the global notification channels.",
   "plugins.maaend_adapter.config.Info.RotateDays.label": "Rotation length (days)",
   "plugins.maaend_adapter.config.Info.Mode.label": "Plan mode",
   "plugins.maaend_adapter.config.Info.Mode.options.ALL": "All days",

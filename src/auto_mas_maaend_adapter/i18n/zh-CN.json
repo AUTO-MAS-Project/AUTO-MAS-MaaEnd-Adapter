@@ -336,6 +336,8 @@
   "plugins.maaend_adapter.config.Info.AutoEssenceMode.options.Fixed": "固定配置",
   "plugins.maaend_adapter.config.Info.AutoEssenceMode.options.Native": "MaaEnd 原生配置",
   "plugins.maaend_adapter.config.Notify.IfSendInventory.label": "推送养成材料状态",
+  "plugins.maaend_adapter.config.Notify.IfSendStatistic.label": "发送抽数信息",
+  "plugins.maaend_adapter.config.Notify.IfSendStatistic.tip": "计算出可用抽数后，通过全局通知渠道发送。",
   "plugins.maaend_adapter.config.Info.RotateDays.label": "轮换天数",
   "plugins.maaend_adapter.config.Info.Mode.label": "计划表模式",
   "plugins.maaend_adapter.config.Info.Mode.options.ALL": "统一配置",

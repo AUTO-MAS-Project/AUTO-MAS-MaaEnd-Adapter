@@ -336,6 +336,8 @@
   "plugins.maaend_adapter.config.Info.AutoEssenceMode.options.Fixed": "固定設定",
   "plugins.maaend_adapter.config.Info.AutoEssenceMode.options.Native": "MaaEnd のネイティブ設定",
   "plugins.maaend_adapter.config.Notify.IfSendInventory.label": "育成素材の在庫を通知",
+  "plugins.maaend_adapter.config.Notify.IfSendStatistic.label": "ガチャの回数情報を送信",
+  "plugins.maaend_adapter.config.Notify.IfSendStatistic.tip": "利用可能なガチャ回数を計算した後、全体の通知先に送信します。",
   "plugins.maaend_adapter.config.Info.RotateDays.label": "ローテーション日数",
   "plugins.maaend_adapter.config.Info.Mode.label": "プランのモード",
   "plugins.maaend_adapter.config.Info.Mode.options.ALL": "全日共通",
