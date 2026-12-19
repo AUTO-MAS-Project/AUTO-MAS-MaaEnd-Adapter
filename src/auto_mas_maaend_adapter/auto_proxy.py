@@ -3790,7 +3790,8 @@ class AutoProxyTask(AutoProxyWorker):
         return self._replay.before_stop(
             failed=final
             and self._replay.started
-            and not (all(self.completed_phases.values()) and not self.update_failed)
+            and self.cur_user_log.status != "Success!"
+            and (self.update_failed or not all(self.completed_phases.values()))
             and not self.stopped_manually
             and self.script_config.Run.failure_replay_enabled
         )
