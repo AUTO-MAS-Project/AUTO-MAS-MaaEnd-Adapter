@@ -81,14 +81,6 @@ function invalidDraft(key: string) {
   return !isInventoryTargetValid(draftValue(key) ?? '0')
 }
 
-function updateTarget(key: string, next: string | null) {
-  if (props.panel.editPhase && next !== null && isInventoryTargetValid(next)) {
-    setTarget(key, next)
-  } else {
-    drafts[key] = next
-  }
-}
-
 function setTarget(key: string, next = drafts[key]) {
   if (next === undefined) return
   drafts[key] = next
@@ -216,8 +208,9 @@ async function repair() {
                   :disabled="disabled || targets === null"
                   :aria-label="`${record.label} ${t('inventoryTarget')}`"
                   :aria-invalid="invalidDraft(record.value)"
-                  @update:value="updateTarget(record.value, $event)"
+                  @update:value="drafts[record.value] = $event"
                   @blur="setTarget(record.value)"
+                  @press-enter="setTarget(record.value)"
                 />
                 <div v-if="invalidDraft(record.value)" role="alert" class="inventory-target-error">
                   {{ t('inventoryWholeNumber') }}

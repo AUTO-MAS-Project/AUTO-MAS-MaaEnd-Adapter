@@ -88,7 +88,7 @@ function switchGroup(key: string) {
 }
 
 const stopRewardGuard = panel.registerBeforeLeave?.(
-  () => !rewardField.value?.invalidNumber, { checkpoint: true }
+  () => rewardField.value?.flushNumber() ?? true, { checkpoint: true }
 )
 onScopeDispose(() => stopRewardGuard?.())
 const cloudWeb = computed(() => context.value?.controller === 'CloudWeb')

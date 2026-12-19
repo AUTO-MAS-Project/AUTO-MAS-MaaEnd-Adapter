@@ -20,35 +20,37 @@ const emit = defineEmits<PlanEvents>()
 const active = ref('ProtocolSpace')
 const data = computed(() => props.row.overrides)
 const rewardDraft = ref<number | null>()
-const invalidReward = computed(() => rewardDraft.value !== undefined)
+const invalidReward = computed(() => {
+  const value = rewardDraft.value
+  return value !== undefined && (value === null || !Number.isFinite(value) || value < 0 || value > 9999)
+})
 watch([() => props.row.slot, () => data.value.SeizeDeliveryJobsReward, props.panel.configRevision], () => {
   rewardDraft.value = undefined
 })
-function updateReward(value: number | null) {
-  if (value === null || !Number.isFinite(value) || value < 0 || value > 9999) {
-    rewardDraft.value = value
-    return
+function flushReward(): boolean {
+  if (invalidReward.value) return false
+  const value = rewardDraft.value
+  if (value !== undefined && value !== data.value.SeizeDeliveryJobsReward) {
+    save('SeizeDeliveryJobsReward', value)
   }
   rewardDraft.value = undefined
-  save('SeizeDeliveryJobsReward', value)
+  return true
 }
-const stopRewardGuard = props.panel.registerBeforeLeave?.(
-  () => !invalidReward.value, { checkpoint: true }
-)
+const stopRewardGuard = props.panel.registerBeforeLeave?.(flushReward, { checkpoint: true })
 onScopeDispose(() => stopRewardGuard?.())
 
 const inventoryField = ref<InstanceType<typeof InventoryFields>>()
 const editor = ref<HTMLElement>()
-function hasInvalidInput() {
-  if (!invalidReward.value && !inventoryField.value?.hasInvalid) return false
+function canNavigate() {
+  if (!inventoryField.value?.hasInvalid && flushReward()) return true
   editor.value?.querySelector<HTMLInputElement>('input[aria-invalid="true"], .ant-input-number-status-error input')?.focus()
-  return true
+  return false
 }
 function switchTab(key: string) {
-  if (!hasInvalidInput()) active.value = key
+  if (canNavigate()) active.value = key
 }
 function navigate(slot: string) {
-  if (!hasInvalidInput()) emit('open', slot)
+  if (canNavigate()) emit('open', slot)
 }
 function clearOverrides() {
   rewardDraft.value = undefined
@@ -221,10 +223,11 @@ function toggleDaily(name: string, checked: boolean) {
             <OverrideField :title="t('SeizeDeliveryJobsReward')" :overridden="data.SeizeDeliveryJobsReward != null"
               :disabled="disabled" :t="t" @toggle="save('SeizeDeliveryJobsReward', $event ? 15.9 : null)">
               <a-input-number class="override-input" :aria-label="t('SeizeDeliveryJobsReward')"
-                :value="invalidReward ? rewardDraft : data.SeizeDeliveryJobsReward"
+                :value="rewardDraft === undefined ? data.SeizeDeliveryJobsReward : rewardDraft"
                 :aria-invalid="invalidReward"
                 :status="invalidReward ? 'error' : undefined" :step="0.1" :disabled="disabled"
-                @update:value="updateReward" />
+                @update:value="rewardDraft = $event"
+                @blur="flushReward" @press-enter="flushReward" />
             </OverrideField>
             <OverrideField :title="t('SeizeDeliveryJobsCommissionSource')" :disabled="disabled" :t="t"
               :overridden="data.SeizeDeliveryJobsCommissionSource != null"

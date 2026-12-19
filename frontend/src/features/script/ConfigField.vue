@@ -69,16 +69,12 @@ const invalidNumber = computed(() => {
     (props.min !== undefined && value < props.min) ||
     (props.max !== undefined && value > props.max)
 })
-defineExpose({ invalidNumber })
+defineExpose({ invalidNumber, flushNumber })
 
-function updateNumber(value: number | null) {
-  numberDraft.value = value
-  if (props.live) commitNumber()
-}
-
-function commitNumber() {
-  if (invalidNumber.value || numberDraft.value === toNumber(props.value)) return
-  emit('change', numberDraft.value)
+function flushNumber(): boolean {
+  if (invalidNumber.value) return false
+  if (numberDraft.value !== toNumber(props.value)) emit('change', numberDraft.value)
+  return true
 }
 
 function commitPassword() {
@@ -177,18 +173,17 @@ function handleMultiSelect(next: unknown) {
 
     <a-input-number
       v-else-if="type === 'number'"
-      :value="numberDraft"
+      v-model:value="numberDraft"
       :min="live ? undefined : min"
       :max="live ? undefined : max"
       :status="live && invalidNumber ? 'error' : undefined"
       :aria-invalid="live && invalidNumber"
-      @update:value="updateNumber"
       :step="step"
       :placeholder="placeholder"
       :disabled="disabled"
       style="width: 100%"
-      @blur="commitNumber"
-      @press-enter="commitNumber"
+      @blur="flushNumber"
+      @press-enter="flushNumber"
     />
 
     <a-input-password
