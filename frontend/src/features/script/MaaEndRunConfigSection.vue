@@ -5,8 +5,11 @@ import {
   ScriptHardTimeoutField,
   ScriptRunLimitField,
   SectionCard,
+  SwitchTile,
 } from '@auto-mas/ui'
 import MaaEndErrorLogBundleField from './MaaEndErrorLogBundleField.vue'
+import type { PluginPanelContext } from '@auto-mas/host'
+import { readBool, readText } from '../../shared/fields'
 import type { RunField } from '../../shared/contracts'
 
 /**
@@ -20,17 +23,13 @@ const props = defineProps<{
   runTimeLimit: number
   runTimesLimit: number
   proxyTimesLimit: number
-  accountSwitchMethod: string
   taskTransitionMethod: string
-  logBundleEnabled: boolean
-  logBundlePath: string
-  cloudWeb: boolean
+  panel: PluginPanelContext
   disabled: boolean
   t: (key: string) => string
 }>()
 const emit = defineEmits<{
   save: [key: RunField, value: string | number | boolean]
-  accountSwitch: [value: string]
   toggleLogBundle: [value: boolean]
   pickLogBundlePath: []
 }>()
@@ -52,14 +51,16 @@ watch(
   }
 )
 
-const accountSwitchOptions = computed(() => [
-  { label: props.t('accountSwitchMethodMas'), value: 'MAS' },
-  { label: props.t('accountSwitchMethodMaaend'), value: 'MAAEND' },
-])
 const transitionOptions = computed(() => [
   { label: props.t('restartMaaendOnly'), value: 'NoAction' },
   { label: props.t('restartEndfield'), value: 'ExitGame' },
 ])
+
+const replayHint = computed(() =>
+  props.panel.groups.value.find(group => group.name === 'Run')?.hints.find(
+    hint => hint.field === 'failure_replay_enabled'
+  )
+)
 </script>
 
 <template>
@@ -83,7 +84,6 @@ const transitionOptions = computed(() => [
           :min="1"
           :max="9999"
           :precision="0"
-          size="large"
           class="maaend-number-input"
           :disabled="disabled"
           @blur="emit('save', 'RunTimeLimit', draft.runTimeLimit)"
@@ -102,30 +102,12 @@ const transitionOptions = computed(() => [
           :min="1"
           :max="9999"
           :precision="0"
-          size="large"
           class="maaend-number-input"
           :disabled="disabled"
           @blur="emit('save', 'RunTimesLimit', draft.runTimesLimit)"
         />
       </a-form-item>
 
-      <a-form-item v-if="!cloudWeb" :help="t('accountSwitch16x9Only')">
-        <template #label>
-          <FieldLabelWithHint
-            :text="t('accountSwitchMethod')"
-            :hint="t('chooseWhetherMasSwitches')"
-            variant="form"
-          />
-        </template>
-        <a-select
-          :value="accountSwitchMethod"
-          :options="accountSwitchOptions"
-          size="large"
-          style="width: 100%"
-          :disabled="disabled"
-          @change="(next: string) => emit('accountSwitch', next)"
-        />
-      </a-form-item>
       <a-form-item>
         <template #label>
           <FieldLabelWithHint
@@ -137,7 +119,6 @@ const transitionOptions = computed(() => [
         <a-select
           :value="taskTransitionMethod"
           :options="transitionOptions"
-          size="large"
           style="width: 100%"
           :disabled="disabled"
           @change="(next: string) => emit('save', 'TaskTransitionMethod', next)"
@@ -154,14 +135,22 @@ const transitionOptions = computed(() => [
       />
 
       <MaaEndErrorLogBundleField
-        :enabled="logBundleEnabled"
-        :path="logBundlePath"
+        :enabled="readBool(panel, 'Run', 'IfSaveLogBundle')"
+        :path="readText(panel, 'Run', 'LogBundlePath')"
         :disabled="disabled"
         :t="t"
         @toggle="(next: boolean) => emit('toggleLogBundle', next)"
         @pick="emit('pickLogBundlePath')"
       />
     </div>
+    <SwitchTile
+      v-if="replayHint"
+      :checked="readBool(panel, 'Run', 'failure_replay_enabled')"
+      :title="panel.t('script.config.Run.failure_replay_enabled.label')"
+      :description="panel.t('script.config.Run.failure_replay_enabled.tip')"
+      :disabled="disabled || !replayHint.editable"
+      @change="emit('save', 'failure_replay_enabled', $event)"
+    />
   </SectionCard>
 </template>
 

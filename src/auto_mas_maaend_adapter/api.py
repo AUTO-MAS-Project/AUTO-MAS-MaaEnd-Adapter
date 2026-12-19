@@ -21,7 +21,6 @@ from typing import (
     Annotated,
     List,
     Literal,
-    Optional,
 )
 
 from auto_mas_core.host.models_schema import (
@@ -88,14 +87,6 @@ class MaaEndAutoCollectGroup(BaseModel):
     defaultCases: list[str] = Field(..., description="上游默认路线")
 
 
-class MaaEndLauncherPathOut(OutBase):
-    """MaaEnd 启动器路径识别结果（供前端自动识别与落盘）"""
-
-    launcher_path: str = Field(
-        ..., description="由游戏客户端路径识别到的启动器 Launcher.exe 完整路径"
-    )
-
-
 class MaaEndInventoryOptions(BaseModel):
     description: str = Field(..., description="上游库存目标填写说明")
     inputs: list[ComboBoxItem] = Field(..., description="上游库存目标输入字段")
@@ -126,12 +117,6 @@ class MaaEndOptionsOut(OutBase):
     autoCollectGroups: List[MaaEndAutoCollectGroup] = Field(
         default_factory=list, description="MaaEnd 自动采集地区与分类"
     )
-    originalResolution: Optional[str] = Field(
-        default=None, description="从游戏 Unity 注册表读取的原始分辨率"
-    )
-    originalDisplayType: Optional[Literal["Window", "Fullscreen"]] = Field(
-        default=None, description="从游戏注册表读取的原始显示模式"
-    )
     controllers: List[ComboBoxItem] = Field(..., description="MaaEnd 控制器选项")
     controllerTypes: dict[str, str] = Field(..., description="控制器协议类型映射")
     essenceLocations: List[ComboBoxItem] = Field(
@@ -145,46 +130,6 @@ class MaaEndOptionsOut(OutBase):
 
 router = APIRouter()
 logger = get_logger("托管管理 API")
-
-
-@router.get(
-    "/maaend/launcher-path",
-    tags=["Get"],
-    summary="从终末地客户端路径识别官方启动器路径",
-    response_model=MaaEndLauncherPathOut,
-    status_code=200,
-)
-async def get_maaend_launcher_path_api(
-    scriptId: str, service: MaaEndService
-) -> MaaEndLauncherPathOut:
-    """按脚本的终末地客户端路径识别启动器 Launcher.exe（前端「自动识别」用）。
-
-    只回答「在哪」：不改配置；识别不到时返回 400 与说明，由前端提示手动选择。
-    """
-
-    try:
-        launcher_path = service.resolve_launcher_path(scriptId)
-        return MaaEndLauncherPathOut(
-            code=200,
-            status="success",
-            message="",
-            launcher_path=launcher_path.as_posix(),
-        )
-    except Exception as e:
-        logger.opt(exception=True).warning(
-            f"get_maaend_launcher_path_api失败: {type(e).__name__}: {e}"
-        )
-        return MaaEndLauncherPathOut(
-            code=(
-                400
-                if isinstance(e, (ValueError, KeyError, TypeError, FileNotFoundError))
-                else 500
-            ),
-            status="error",
-            # message 直接展示给用户，不带异常类名前缀（类名只进上面的日志）
-            message=str(e),
-            launcher_path="",
-        )
 
 
 @router.post(
@@ -244,8 +189,6 @@ async def get_maaend_options(
                 MaaEndAutoCollectGroup(**item)
                 for item in data.get("autoCollectGroups", [])
             ],
-            originalResolution=data.get("originalResolution"),
-            originalDisplayType=data.get("originalDisplayType"),
             controllers=[ComboBoxItem(**item) for item in data["controllers"]],
             controllerTypes=data["controllerTypes"],
             essenceLocations=[

@@ -19,14 +19,10 @@ import asyncio
 import io
 import json
 import re
-import shlex
-import sys
 import tempfile
 import uuid
 from collections import deque
 from collections.abc import Callable
-from contextlib import asynccontextmanager
-from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from time import monotonic, time, time_ns
@@ -37,13 +33,13 @@ from auto_mas_core.adapters.script import (
     begin_attempt,
     point,
 )
-from auto_mas_core.devices.task import game_device_id
 from auto_mas_core.host.core import Config, Notify, Publisher
 from auto_mas_core.host.core_history import aggregate_data
 from auto_mas_core.host.models_emulator import DeviceInfo
 from auto_mas_core.host.models_notification import LocalNotice
 from auto_mas_core.host.models_schema import (
     HistoryAggregationItem,
+    HistoryAttachmentInput,
     HistoryWrite,
     WSTaskNoticeData,
 )
@@ -53,24 +49,12 @@ from auto_mas_core.host.services import (
     capture_win32,
     execute_script_task,
 )
-from auto_mas_core.host.task_client import (
-    ClientProcess,
-    client_executable_path,
-    client_launcher_path,
-)
-from auto_mas_core.host.task_emulator_core import (
-    close_emulator,
-    resolve_device_ref,
-    resolve_host_adb,
-)
 from auto_mas_core.host.task_failure_capture_core import FailureCapture
 from auto_mas_core.host.task_proxy_helpers import (
     CONFIG_BASE_NATIVE,
-    kill_pids,
     push_dispatch_log,
 )
 from auto_mas_core.host.utils import (
-    IS_WINDOWS,
     MAAEND_AUTO_COLLECT_TASK,
     MAAEND_DELIVERY_TASK,
     MAAEND_RUN_MOOD_BOOK,
@@ -92,18 +76,22 @@ from auto_mas_core.host.utils import process as _host_process
 # 不在本模块复制其逻辑，也不再从宿主 app.task.MaaFW 导入。
 from maafw_interface.embedded_labels import Labels as _Labels
 from maafw_interface.embedded_labels import mxu_option_values as _mxu_option_values
+from maafw_interface.host.device_config import find_controller, match_controller_windows
+from maafw_interface.host.host_client import device_adb
 from maafw_interface.interface import load_interface_model
 from maafw_interface.interface.task_config import (
     build_task_option_maps,
     normalize_task_options_by_task,
 )
 from maafw_interface.runner.run_plan import (
-    _build_pretask_plans,
-    _select_resource,
+    build_pretask_plans,
+    select_resource,
 )
 
 from . import notifications as _format_maaend
+from .config import MaaEndUserConfig
 from .config_session import maaend_config_base, maaend_mas_config_dir
+from .history import FailureReplay, save_history
 from .inventory_report import (
     INVENTORY_REPORT_RULE,
     InventoryReport,
@@ -123,7 +111,6 @@ from .resource_loader import (
     maaend_task_option_supported,
     maaend_task_supported,
 )
-from .tools import endfield_launcher as _service_endfield_launcher
 from .tools import replace_account_switch_task
 from .tools.backup_archive import archive_mas_runtime_backup, read_overlay_values
 from .tools.cloud_shell import (
@@ -135,11 +122,6 @@ from .tools.cloud_shell import (
     restore_cloud_shell_title,
 )
 from .tools.cloud_web_log import CloudWebLoginLog
-from .tools.game_launcher import verify_launcher_signature
-from .tools.launcher_start import (
-    async_start_game_via_launcher,
-    find_launcher_pids,
-)
 from .tools.log_bundle import export_failure_logs
 from .tools.log_statistics import parse_maaend_failed_tasks, parse_maaend_statistics
 from .update_takeover import (
@@ -157,7 +139,8 @@ logger = get_logger("MaaEnd 自动代理")
 _MAAEND_ACCOUNT_SWITCH_TASK = "AccountSwitch"
 _MAAEND_ANDROID_OPEN_GAME_TASK = "AndroidOpenGame"
 _MAAEND_GAME_SETTING_PRETASK = "__MXU_PRETASK__GameSetting"
-_MAAEND_LAUNCH_GAME_PRETASK = "__MXU_PRETASK__LaunchGamePC"
+_LAUNCH_GAME_PC = "LaunchGamePC"
+_MAAEND_LAUNCH_GAME_PRETASK = f"__MXU_PRETASK__{_LAUNCH_GAME_PC}"
 _MAAEND_CLOSE_GAME_TASK = "CloseGamePC"
 _CLOUD_WEB_LAUNCH_TASK = f"__MXU_PRETASK__{CLOUD_WEB_LAUNCH_PRETASK}"
 _CLOUD_WEB_LOGIN_MESSAGE = "云终末地网页端需要重新登录，请在壳窗口完成登录后重试"
@@ -169,61 +152,65 @@ _CLOUD_WEB_UNMANAGED_TASKS = {
 _AUTOMAS_GAME_PRE_ACTION_ID = "automas-endfield"
 # 终末地 PC 客户端进程名固定，MAS 接管启动前据此避免重复拉起
 _MAAEND_CLIENT_PROCESS = "Endfield.exe"
-# 启动器 UI 自动化（前台点击 + 全局鼠标）一次只能有一路：跨脚本按此锁串行
-_LAUNCHER_AUTOMATION_LOCK = asyncio.Lock()
-_LAUNCHER_LOCK_HELD = ContextVar("maaend_launcher_lock_held", default=False)
-# 后一个启动会话接管同安装后，旧会话的延迟收尾不得关闭新会话的游戏或启动器。
-_LAUNCHER_OWNERS: dict[tuple[int | None, Path], object] = {}
 _MAAEND_SANITY_TASK_NAMES = {"ProtocolSpace", "AutoEssence"}
 _MXU_TASKS_COMPLETED = re.compile(
     r"收到 state-changed，已刷新运行时状态,\s*kind:\s*tasks-completed\s*$"
 )
 
 
-@asynccontextmanager
-async def _launcher_automation():
-    # 分身切号的更新回调沿用同一启动器锁，统一先取启动器锁再进入分身动作。
-    if _LAUNCHER_LOCK_HELD.get():
-        yield
-        return
-    async with _LAUNCHER_AUTOMATION_LOCK:
-        token = _LAUNCHER_LOCK_HELD.set(True)
-        try:
-            yield
-        finally:
-            _LAUNCHER_LOCK_HELD.reset(token)
+def _pc_client(expected: Path | None):
+    """MXU 不能按 PID 连接，绑定和原生启动均须排除同名目标。"""
+    from auto_mas_core.host.utils_common_process_operations import (
+        iter_scoped_process_info,
+    )
 
-
-def _game_launch_command(
-    *,
-    launcher_path: str,
-    game_path: str,
-    game_arguments: str,
-    result_path: Path | None = None,
-) -> list[str]:
-    """为独立的启动进程传入宿主和插件开发接口的路径。"""
-    import auto_mas_core
-
-    # 宿主在进程内挂载 SDK 源码，新 Python 进程不会继承它的 sys.path。
-    command = [
-        sys.executable,
-        "-X",
-        "utf8",
-        "-c",
-        "import runpy, sys\n"
-        "sys.path[:0] = sys.argv[1:3]\n"
-        "sys.argv = sys.argv[3:]\n"
-        "runpy.run_path(sys.argv[0], run_name='__main__')",
-        str(Config.source_path),
-        str(Path(auto_mas_core.__file__).resolve().parents[1]),
-        str(Path(__file__).parent / "tools/game_launcher.py"),
-        launcher_path,
-        game_path,
-        f"--arguments={game_arguments}",
+    clients = [
+        (proc.pid, info["exe"])
+        for proc, info in iter_scoped_process_info(["name", "exe"])
+        if (info["name"] or "").casefold() == "endfield.exe"
     ]
-    if result_path is not None:
-        command.extend(["--result-file", str(result_path)])
-    return command
+    if not clients:
+        return None
+    current = {
+        proc.pid
+        for proc, _ in iter_scoped_process_info(["name"], current_session_only=True)
+    }
+    pid, path = clients[0]
+    if (
+        len(clients) != 1
+        or pid not in current
+        or not path
+        or expected
+        and Path(path).resolve() != expected.resolve()
+    ):
+        raise RuntimeError("无法唯一确定当前会话中的终末地客户端")
+    return ProcessInfo(pid=pid, exe=path)
+
+
+def _confirm_pc_window(root: Path, target: ProcessInfo) -> None:
+    """MXU 只能按 PI 规则选窗口，启动前核验它看到的唯一目标。"""
+    import win32gui
+    import win32process
+
+    from .config.binding import PC
+
+    controller = find_controller(load_interface_model(root), PC)
+    matches = match_controller_windows(controller)
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"当前 MaaEnd 控制器匹配到 {len(matches)} 个窗口，无法唯一确定游戏窗口"
+        )
+    hwnd = matches[0].hWnd
+    if not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+        raise RuntimeError("终末地窗口不可见或已最小化")
+    left, top, right, bottom = win32gui.GetClientRect(hwnd)
+    if right <= left or bottom <= top:
+        raise RuntimeError("终末地窗口客户区为空")
+    if (
+        win32process.GetWindowThreadProcessId(hwnd)[1] != target.pid
+        or _pc_client(Path(target.exe)) != target
+    ):
+        raise RuntimeError("当前 MaaEnd 控制器匹配的窗口不属于预期游戏进程")
 
 
 def _describe_maaend_pretask_failure(
@@ -235,11 +222,11 @@ def _describe_maaend_pretask_failure(
         hints = (
             (
                 "无法找到启动器",
-                "MaaEnd 未能找到官方启动器，请在 MAS 游戏设置中手动选择 Launcher.exe 后重试。",
+                "MaaEnd 未能找到官方启动器，请检查启动器安装记录及 MaaEnd 原生启动配置。",
             ),
             (
                 "填写的 launcher.exe 路径无效",
-                "MaaEnd 启动器路径无效，请在 MAS 或 MaaEnd 原生配置中重新选择 Launcher.exe。",
+                "MaaEnd 启动器路径无效，请在 MaaEnd 原生配置中重新选择 Launcher.exe。",
             ),
             (
                 "failed to find launcher install directory",
@@ -441,56 +428,8 @@ def _place_managed_task(
     return task
 
 
-def _configure_game_pre_action(
-    instance: dict[str, object],
-    *,
-    launcher_path: str,
-    game_path: str,
-    game_arguments: str,
-    result_path: Path,
-    enabled: bool = True,
-) -> None:
-    """让 MXU 在 PI pretask 完成后调用 MAS 启动入口。
-
-    启动器启动（Game.LaunchMode == "Launcher"）时由 MAS 自行经官方启动器
-    拉起游戏，此处的直启入口以 ``enabled=False`` 移除，避免回退直启。
-    """
-
-    pre_actions = instance.get("preActions")
-    if not isinstance(pre_actions, list):
-        pre_actions = []
-    pre_actions = [
-        action
-        for action in pre_actions
-        if not (
-            isinstance(action, dict) and action.get("id") == _AUTOMAS_GAME_PRE_ACTION_ID
-        )
-    ]
-    if not enabled:
-        instance["preActions"] = pre_actions
-        return
-    command = _game_launch_command(
-        launcher_path=launcher_path,
-        game_path=game_path,
-        game_arguments=game_arguments,
-        result_path=result_path,
-    )
-    pre_actions.insert(
-        0,
-        {
-            "id": _AUTOMAS_GAME_PRE_ACTION_ID,
-            "customName": "AUTO-MAS 启动终末地",
-            "enabled": True,
-            "program": command[0],
-            # MXU 使用 shell_words 拆参数，需 POSIX 引号保护 Windows 路径和原始参数。
-            "args": shlex.join(command[1:]),
-            # 等待启动入口完成；是否已有游戏由入口判断，不能按 Python 进程跳过。
-            "waitForExit": True,
-            "skipIfRunning": False,
-            "useCmd": False,
-        },
-    )
-    instance["preActions"] = pre_actions
+class _EffectiveTask(MaaEndUserConfig.TaskFields, frozen=True):
+    sanity_strategy: str
 
 
 class AutoProxyTask(AutoProxyWorker):
@@ -498,7 +437,7 @@ class AutoProxyTask(AutoProxyWorker):
 
     本类是 L4 自动代理执行器：生命周期由基类 AutoProxyWorker 驱动
     （check() → prepare() → main_logic() → finish()），设备与配置分别借用
-    L3 展开器持有的 BoundEmulator 与已锁账号配置。运行总时限由所属层
+    L3 展开器持有的 DeviceHandle 与已锁账号配置。运行总时限由所属层
     （调度器/基类）负责，本类不自建超时包装。
     """
 
@@ -507,7 +446,7 @@ class AutoProxyTask(AutoProxyWorker):
         super().__init__(expander, user, config, device=device)
 
         self.script_config = expander.script_config
-        self.history = expander.history
+        self._replay = FailureReplay()
         # 设备沿用基类的 emulator 属性（借 L3 持有的设备票），这里不覆盖。
         self.emulator_info: DeviceInfo | None = None
         # 失败截图走宿主已有的 MaaFramework 轻量截图能力，不再由 manager 注入。
@@ -515,6 +454,7 @@ class AutoProxyTask(AutoProxyWorker):
         self.capture_win32 = capture_win32
         # 本轮产生的诊断截图（含启动器、分身回传）；收尾报告按此清单取图。
         self.error_screenshot_paths: list[Path] = []
+        self._failure_shots: dict[uuid.UUID, Path] = {}
         # 账号任务前/后脚本的成对标记：前置跑过才收尾后置，且每账号只收尾一次。
         self._user_scripts_started = False
         # 日志停滞判断的自持进度表（新基类不再提供 is_log_stalled）。
@@ -555,11 +495,9 @@ class AutoProxyTask(AutoProxyWorker):
         self.retryable = True
         self.update_failed: bool = False
         self.game_start_attempted = False
+        self.device_close_pending = False
         self.keeps_game_on_finish = False
-        self.game_launch_result_path = (
-            Path.cwd() / f"data/{self.script_info.script_id}/game-launch.json"
-        )
-        # 账号级「节点详情推送」开关（Notify.PushLogMode），prepare 时按配置启用
+        # 账号级「节点详情推送」开关（notify.push_log_mode），prepare 时按配置启用
         self.push_log_enabled = False
         self.inventory_status_messages: set[str] = set()
         self.reward_item_labels: dict[str, str] = {}
@@ -580,14 +518,9 @@ class AutoProxyTask(AutoProxyWorker):
         ) = None
         self.first_run_mode: str | None = None
         # 在首阶段预任务执行前读取，后续阶段复用同一份游戏显示设置。
-        self.original_game_settings: tuple[int, int, str] | None = None
-        self.original_game_settings_read = False
         self.launcher_game_setting_options: dict[str, Any] = {}
-        self.launcher_runtime_path: Path | None = None
-        self._launcher_started_at: float | None = None
-        self.launcher_session_id = None
-        self.launcher_owner: object = object()
         self.curdate = datetime.now(tz=UTC4).strftime("%Y-%m-%d")
+        self._plan_run_at: datetime | None = None
         self.auto_collect_run_at: datetime | None = None
         self.auto_collect_routes: dict[str, list[str]] = {}
 
@@ -646,9 +579,9 @@ class AutoProxyTask(AutoProxyWorker):
     async def run_user_scripts_before(self) -> None:
         """执行账号级任务前脚本；每账号一次，先于全部重试。"""
         self._user_scripts_started = True
-        if self.cur_user_config.Info.IfScriptBeforeTask:
+        if self.cur_user_config.info.if_script_before_task:
             await execute_script_task(
-                self.cur_user_config.Info.ScriptBeforeTask, "脚本前任务"
+                self.cur_user_config.info.script_before_task, "脚本前任务"
             )
 
     async def run_user_scripts_after(self) -> None:
@@ -656,10 +589,10 @@ class AutoProxyTask(AutoProxyWorker):
         if not self._user_scripts_started:
             return
         self._user_scripts_started = False
-        if self.cur_user_config.Info.IfScriptAfterTask:
+        if self.cur_user_config.info.if_script_after_task:
             try:
                 await execute_script_task(
-                    self.cur_user_config.Info.ScriptAfterTask, "脚本后任务"
+                    self.cur_user_config.info.script_after_task, "脚本后任务"
                 )
             except Exception as error:
                 message = f"账号任务后脚本执行失败：{error}"
@@ -673,12 +606,6 @@ class AutoProxyTask(AutoProxyWorker):
         if self.push_log_mode == "关闭":
             return
         self.push_log.append((log_type, text, ts))
-
-    def _account_switch_method(self) -> str:
-        """读取账号切换方式；缺失或非法值沿用 MaaEnd 默认入口。"""
-
-        method = str(self.script_config.Run.AccountSwitchMethod or "")
-        return method if method in {"MAS", "MAAEND"} else "MAAEND"
 
     @property
     def _cloud_web(self) -> bool:
@@ -709,11 +636,11 @@ class AutoProxyTask(AutoProxyWorker):
         )
         if controller is None:
             raise RuntimeError("当前 MaaEnd 缺少 CloudWeb 控制器")
-        plans = _build_pretask_plans(
+        plans = build_pretask_plans(
             base_dir=root,
             interface_model=interface,
             controller=controller,
-            resource=_select_resource(interface, resource_name, controller),
+            resource=select_resource(interface, resource_name, controller),
             selected_ids=[_CLOUD_WEB_LAUNCH_TASK],
             task_options={},
             i18n_mapping={},
@@ -829,128 +756,27 @@ class AutoProxyTask(AutoProxyWorker):
             - _CLOUD_WEB_UNMANAGED_TASKS
         )
 
-    def _launch_mode(self) -> str:
-        """旧 Client 配置按当前资源入口保留原行为，显式选择不自动切换。"""
-        mode = self.script_config.Game.LaunchMode
-        if mode == "Client":
-            root_path = self._maaend_root_path()
-            if root_path is None:
-                raise ValueError("MaaEnd 路径未配置")
-            loader = MaaEndResourceLoader.get_loaded(root_path)
-            controller = str(self.script_config.Game.ControllerType)
-            return loader.resolve_launch_mode(mode, controller)
-        return mode
+    async def _start_game(self):
+        from .config.binding import compatible
 
-    def _game_setting_pretask(self) -> str | None:
-        """MAS 两种启动方式只复用独立设置入口，避免附带启动游戏。"""
-        root_path = self._maaend_root_path()
-        if root_path is None:
-            raise ValueError("MaaEnd 路径未配置")
-        loader = MaaEndResourceLoader.get_loaded(root_path)
-        controller = str(self.script_config.Game.ControllerType)
-        if self._launch_mode() == "MaaEnd":
-            if controller in loader.pretask_controllers("LaunchGamePC"):
-                return _MAAEND_LAUNCH_GAME_PRETASK
-            return None
-        if controller in loader.pretask_controllers("GameSetting"):
-            return _MAAEND_GAME_SETTING_PRETASK
-        return None
+        if self.device:
+            entry = self.device.control.config
+            if not compatible(self.script_config.Game.ControllerType, entry):
+                raise ValueError("所选游戏设备与当前控制器不匹配")
+            await self.device.open()
+            expected = entry.info.path
+        else:
+            expected = None
+            if not await asyncio.to_thread(_pc_client, None):
+                await self._native_launch()
+        target = await asyncio.to_thread(_pc_client, expected)
+        if not target:
+            raise RuntimeError("启动入口已返回，当前会话未找到终末地客户端")
+        await wait_process_window_ready(target, int(self.script_config.Game.WaitTime))
+        return target
 
-    async def _start_game(self, *, preserve_running_game: bool = False) -> None:
-        """首轮启动与更新重启共用用户选择，显示设置不支持时保留配置。"""
-        mode = self._launch_mode()
-        if (
-            self.script_config.Game.SetResolution
-            and self._game_setting_pretask() is None
-        ):
-            logger.warning("当前启动方式不支持启动时设置分辨率，本轮使用游戏现有设置")
-        if mode == "Launcher":
-            logger.info("启动方式为「启动器启动」")
-            await self._mas_launch_game_via_launcher(
-                preserve_running_game=preserve_running_game
-            )
-            return
-        async with _launcher_automation():
-            if mode == "MaaEnd":
-                logger.info("启动方式为「MaaEnd 启动」")
-                # 手选路径与上游启动入口共用；未指定时保留 MaaEnd 原生定位方式。
-                if client_launcher_path(self.cur_user_config, device=self.device):
-                    launcher_path = self._launcher_path()
-                else:
-                    launcher_path = await asyncio.to_thread(
-                        _service_endfield_launcher.discover_launcher_exe,
-                        Path(
-                            str(
-                                client_executable_path(
-                                    self.cur_user_config, device=self.device
-                                )
-                            )
-                        ),
-                    )
-                if launcher_path is not None:
-                    self.launcher_runtime_path = launcher_path.resolve()
-                    _LAUNCHER_OWNERS[
-                        self.launcher_session_id, self.launcher_runtime_path
-                    ] = self.launcher_owner
-                else:
-                    logger.warning(
-                        "无法从游戏目录确认 MaaEnd 使用的启动器位置，"
-                        "任务结束时仅清理游戏，启动器需手动退出"
-                    )
-                await self._launch_game_via_maaend(
-                    preserve_running_game=preserve_running_game
-                )
-                return
-            logger.info("启动方式为「MAS 启动」")
-            if (
-                not preserve_running_game
-                and self.stage == self.first_run_mode
-                and self.script_config.Game.SetResolution
-                and self._game_setting_pretask() is not None
-            ):
-                await self._apply_launcher_game_settings()
-            launcher_path = self._launcher_path()
-            if launcher_path is not None:
-                self.launcher_runtime_path = launcher_path.resolve()
-                _LAUNCHER_OWNERS[
-                    self.launcher_session_id, self.launcher_runtime_path
-                ] = self.launcher_owner
-            await self._mas_launch_game_directly()
-
-    def _launcher_path(self) -> Path | None:
-        """自动与手动路径共用服务层校验；失效的手动路径明确报错。"""
-        return _service_endfield_launcher.resolve_launcher_exe(
-            Path(
-                str(
-                    client_executable_path(self.cur_user_config, device=self.device)
-                    or ""
-                )
-            ),
-            str(client_launcher_path(self.cur_user_config, device=self.device) or ""),
-        )
-
-    def _launcher_path_text(self) -> str:
-        """直接启动入口使用的启动器路径：手动配置优先，未配置时按游戏路径自动识别。
-
-        check() 已在自动代理模式放行前校验过；这里再兜一层，避免未校验路径的
-        会话进入时抛错。
-        """
-
-        try:
-            launcher_path = self._launcher_path()
-        except ValueError:
-            launcher_path = None
-        if launcher_path is not None:
-            return str(launcher_path)
-        return str(client_launcher_path(self.cur_user_config, device=self.device) or "")
-
-    async def _apply_launcher_game_settings(
-        self, *, preserve_running_game: bool = False
-    ) -> None:
-        """执行对应版本的上游预任务；新版同时负责启动游戏。"""
-        task_name = self._game_setting_pretask()
-        if task_name is None:
-            raise RuntimeError("当前 MaaEnd 不支持所选启动方式的游戏设置入口")
+    async def _native_launch(self):
+        task_name = _MAAEND_LAUNCH_GAME_PRETASK
         interface = load_interface_model(self.maaend_root_path)
         controller_name = str(self.script_config.Game.ControllerType)
         controller = next(
@@ -961,31 +787,15 @@ class AutoProxyTask(AutoProxyWorker):
             raise RuntimeError(
                 f"MaaEnd 控制器 {controller_name} 在当前资源中不存在，请重新配置 MaaEnd"
             )
-        resource = _select_resource(interface, "", controller)
+        resource = select_resource(interface, "", controller)
         skipped: list[str] = []
         # 复用现有 MXU 选项转换与 PI 预任务命令解析，不复制上游显示设置逻辑。
         setting_options = self.launcher_game_setting_options.copy()
-        if task_name == _MAAEND_LAUNCH_GAME_PRETASK and client_launcher_path(
-            self.cur_user_config, device=self.device
-        ):
-            launcher_path = self._launcher_path()
-            if launcher_path is not None:
-                await asyncio.to_thread(verify_launcher_signature, launcher_path)
-                # 仅覆盖传给上游的本轮参数，不固化到原生或 MAS 配置来源。
-                setting_options["LaunchGamePCLauncherPath"] = {
-                    "type": "select",
-                    "value": "Manual",
-                }
-                setting_options["LaunchGamePCLauncherExe"] = {
-                    "type": "input",
-                    "values": {"LauncherExe": str(launcher_path)},
-                }
-        if task_name == _MAAEND_LAUNCH_GAME_PRETASK:
-            server = self.cur_user_config.Info.Resource
-            setting_options["LaunchGamePCRegion"] = {
-                "type": "select",
-                "value": "CN" if server == "官服" else server,
-            }
+        server = self.cur_user_config.info.server
+        setting_options["LaunchGamePCRegion"] = {
+            "type": "select",
+            "value": "CN" if server == "官服" else server,
+        }
         values = _mxu_option_values(
             setting_options,
             build_task_option_maps(interface)[task_name],
@@ -1004,7 +814,7 @@ class AutoProxyTask(AutoProxyWorker):
             controller_name=controller.name,
             resource_name=resource.name,
         )
-        plans = _build_pretask_plans(
+        plans = build_pretask_plans(
             base_dir=self.maaend_root_path,
             interface_model=interface,
             controller=controller,
@@ -1017,43 +827,19 @@ class AutoProxyTask(AutoProxyWorker):
             raise RuntimeError(
                 "当前 MaaEnd 不支持此控制器的游戏启动设置，请更新 MaaEnd"
             )
-        if (
-            not preserve_running_game
-            and self.stage == self.first_run_mode
-            and (
-                self.script_config.Game.SetResolution
-                or self._launch_mode() == "MaaEnd"
-                and self.script_config.Game.AutoHDR != "Unchanged"
-            )
-        ):
-            self._read_original_game_settings()
-            # 路径、签名与预任务参数全部就绪后再关闭游戏，校验失败不打断现有游戏。
-            # 新版检测游戏已运行会直接返回；调用方持有启动器锁，此处不能再次获取。
-            await self._kill_game_process_unlocked()
-        await push_dispatch_log(
-            self.script_info,
-            "正在由 MaaEnd 启动游戏..."
-            if task_name == _MAAEND_LAUNCH_GAME_PRETASK
-            else "正在应用 MaaEnd 游戏启动设置...",
-        )
+
         plan = plans[0]
-        launching = task_name == _MAAEND_LAUNCH_GAME_PRETASK
-        action = "启动游戏" if launching else "应用游戏显示设置"
-        # MaaEnd v2.35.0 的启动器和游戏窗口各可等待 300 秒，另留 300 秒
-        # 给框架初始化、启动器操作与窗口稳定等待；整轮时限和用户取消仍生效。
-        timeout = 900 if launching else 60
+        await push_dispatch_log(self.script_info, "正在由 MaaEnd 启动游戏...")
         try:
             result = await ProcessRunner.run_process(
                 plan.executable,
                 *plan.args,
                 cwd=self.maaend_root_path,
-                timeout=timeout,
+                timeout=self.script_config.Run.HardTimeLimit * 60,
                 kill_tree_on_cancel=True,
             )
         except asyncio.TimeoutError as error:
-            raise RuntimeError(
-                f"MaaEnd {action}超时（{timeout} 秒）。请检查启动器和游戏是否正常响应，或切换其他启动方式。"
-            ) from error
+            raise RuntimeError("MaaEnd 原生启动超过账号运行时限") from error
         except FileNotFoundError as error:
             raise RuntimeError(
                 "MaaEnd 启动组件或安装目录不存在。请检查 MaaEnd 路径及安装文件是否完整。"
@@ -1073,170 +859,6 @@ class AutoProxyTask(AutoProxyWorker):
                     returncode=result.returncode,
                 )
             )
-
-    async def _launch_game_via_maaend(
-        self, *, preserve_running_game: bool = False
-    ) -> None:
-        """调用方持有启动器锁，由 MaaEnd 应用设置并启动游戏。"""
-        needs_wait = not await has_process_window(_MAAEND_CLIENT_PROCESS) or (
-            not preserve_running_game
-            and self.stage == self.first_run_mode
-            and (
-                self.script_config.Game.SetResolution
-                or self.script_config.Game.AutoHDR != "Unchanged"
-            )
-        )
-        await self._apply_launcher_game_settings(
-            preserve_running_game=preserve_running_game
-        )
-        if needs_wait:
-            await wait_process_window_ready(
-                ProcessInfo(name=_MAAEND_CLIENT_PROCESS),
-                int(self.script_config.Game.WaitTime),
-            )
-
-    @staticmethod
-    def _game_window_present() -> bool:
-        """终末地客户端窗口是否真实存在：进程残留但窗口已消失时不能当作在运行。"""
-        if not IS_WINDOWS:
-            return False
-        import win32gui
-
-        return bool(win32gui.FindWindow("UnityWndClass", "Endfield"))
-
-    async def _game_window_in_session(self) -> bool:
-        if executable := client_executable_path(
-            self.cur_user_config, device=self.device
-        ):
-            return await has_process_window(_MAAEND_CLIENT_PROCESS, exe=str(executable))
-        if not await has_process_window(_MAAEND_CLIENT_PROCESS):
-            return False
-        return self._game_window_present()
-
-    async def _mas_launch_game_directly(self) -> None:
-        """通过现有直启入口拉起游戏，也用于更新确认后的重新启动。"""
-        if await self._game_window_in_session():
-            logger.info("检测到终末地客户端已运行，准备由 MAS 执行账号切换")
-            return
-        # 进程残留但窗口已消失（如更新重启失败）：清掉残留后重新拉起
-        await self.game_process_manager.kill()
-        game_path = str(
-            client_executable_path(self.cur_user_config, device=self.device)
-        )
-        logger.info(f"启动终末地: {game_path}")
-        point(self, "start_game")
-        command = _game_launch_command(
-            launcher_path=self._launcher_path_text(),
-            game_path=game_path,
-            game_arguments=str(self.script_config.Game.Arguments),
-        )
-        result = await ProcessRunner.run_process(
-            *command, timeout=60, kill_tree_on_cancel=True
-        )
-        if result.returncode != 0:
-            raise RuntimeError(result.failure_detail())
-        logger.info(result.stderr or result.stdout)
-        await wait_process_window_ready(
-            ProcessInfo(name=_MAAEND_CLIENT_PROCESS),
-            int(self.script_config.Game.WaitTime),
-        )
-
-    async def _restart_game_after_update(self) -> None:
-        """游戏内确认更新后，只按用户选择的启动方式重新拉起。"""
-        await self._start_game(preserve_running_game=True)
-
-    async def _mas_launch_game_via_launcher(
-        self, *, preserve_running_game: bool = False
-    ) -> None:
-        """由 MAS 经官方启动器拉起终末地。
-
-        启动器模式下移除 MAS 注入的直接启动前置程序，避免任何直启回退。
-        前台点击与全局鼠标一次只能有一路，跨脚本按 _LAUNCHER_AUTOMATION_LOCK 串行。
-        """
-
-        async with _launcher_automation():
-            self._launcher_started_at = None
-            launcher_path = self._launcher_path()
-            if launcher_path is None:
-                raise RuntimeError(
-                    "未找到终末地官方启动器，请重新选择启动器可执行文件（.exe）"
-                )
-            self.launcher_runtime_path = launcher_path.resolve()
-            _LAUNCHER_OWNERS[self.launcher_session_id, self.launcher_runtime_path] = (
-                self.launcher_owner
-            )
-            # 启动器模式只复用旧版独立设置任务，游戏始终由 MAS 经启动器拉起。
-            if (
-                not preserve_running_game
-                and self.stage == self.first_run_mode
-                and self.script_config.Game.SetResolution
-                and self._game_setting_pretask() is not None
-            ):
-                await self._apply_launcher_game_settings()
-            if await self._game_window_in_session():
-                logger.info("检测到终末地客户端进程已在运行，跳过由 MAS 重复启动游戏")
-                await push_dispatch_log(
-                    self.script_info, "检测到客户端已在运行，跳过启动"
-                )
-                return
-            # 拉起前校验官方签名：与直接启动（game_launcher）同一套校验口径
-            await asyncio.to_thread(verify_launcher_signature, launcher_path)
-            point(self, "start_game")
-            await push_dispatch_log(
-                self.script_info, f"正在拉起终末地启动器: {launcher_path.name}"
-            )
-            # 手选 Games.exe 也已解析到稳定入口，始终定位终末地页。
-            client_path = client_executable_path(
-                self.cur_user_config, device=self.device
-            )
-            self._launcher_started_at = time()
-            await self.game_process_manager.open_launcher(
-                launcher_path,
-                "--game=Endfield",
-                "--reason=4",
-            )
-            # 启动器交互在后台线程内同步执行，on_log 契约是同步回调；push_dispatch_log
-            # 是 async 函数，须经 run_coroutine_threadsafe 调度回事件循环
-            launch_loop = asyncio.get_running_loop()
-
-            def _push_launch_log(line: str) -> None:
-                asyncio.run_coroutine_threadsafe(
-                    push_dispatch_log(self.script_info, line), launch_loop
-                )
-
-            launched = await async_start_game_via_launcher(
-                launcher_path,
-                client_path=client_path,
-                on_log=_push_launch_log,
-                on_error_screenshot=self._record_error_screenshot,
-            )
-            if not launched:
-                raise RuntimeError("终末地启动器未能拉起游戏，请人工确认启动器状态")
-            wait_time = int(self.script_config.Game.WaitTime)
-            await push_dispatch_log(
-                self.script_info,
-                f"游戏窗口已出现，正在等待画面就绪（最多 {wait_time}s）...",
-            )
-            # 启动器只保证窗口出现，引擎还在初始化时截图仍是空图，等客户区画出来再继续
-            target = ProcessInfo(
-                name=_MAAEND_CLIENT_PROCESS,
-                exe=str(client_path) if client_path else None,
-            )
-            await wait_process_window_ready(target, wait_time)
-
-    async def _kill_launcher_process(self) -> None:
-        """持有启动器锁时，按进程家族与安装根目录树结束启动器。"""
-
-        try:
-            launcher_path = self.launcher_runtime_path
-            if launcher_path is None and self._launch_mode() != "MaaEnd":
-                launcher_path = self._launcher_path()
-            if launcher_path is not None:
-                pids = await asyncio.to_thread(find_launcher_pids, launcher_path)
-                if pids:
-                    await kill_pids(pids)
-        except Exception as e:
-            logger.opt(exception=True).warning(f"结束终末地启动器进程失败: {e}")
 
     async def main_task(self) -> None:
         """单账号总时限：涵盖等待与全部重试，超时按异常收尾并保留原因。
@@ -1269,6 +891,18 @@ class AutoProxyTask(AutoProxyWorker):
             await self.script_info.set_log(f"{message}\n正在中止相关程序")
             logger.warning(f"{self.script_info.name} - {user.name}: {message}")
 
+    _effective_task: _EffectiveTask | None = None
+
+    @property
+    def effective_task(self) -> MaaEndUserConfig.TaskFields:
+        return self._effective_task or self.cur_user_config.Task
+
+    @property
+    def effective_sanity_strategy(self) -> str:
+        if self._effective_task is None:
+            return self.cur_user_config.info.sanity_strategy
+        return self._effective_task.sanity_strategy
+
     async def check(self) -> str | None:
         """检查运行条件；返回原因表示本次不运行，跳过单独记结论。
 
@@ -1277,6 +911,7 @@ class AutoProxyTask(AutoProxyWorker):
         跳过并写一条日志记录，主流程与收尾按 _skipped_reason 提前返回。
         """
 
+        self._plan_run_at = datetime.now(tz=UTC4)
         await self._reset_daily_proxy_state()
 
         # 单独运行脚本是用户主动指定的一次性运行，不受单日代理次数上限约束
@@ -1291,57 +926,35 @@ class AutoProxyTask(AutoProxyWorker):
             await self._skip_account("今日代理次数已达上限, 跳过该账号")
             return None
 
-        account_id = str(self.cur_user_config.Info.Id).strip()
+        account_id = str(self.cur_user_config.info.id).strip()
         if self._cloud_web and account_id:
             return await self._reject_account(
                 "云终末地网页端使用壳窗口当前登录的账号，请清空托管账号 ID 后重试"
             )
-        account_switch_method = self._account_switch_method()
-        if account_switch_method == "MAS" and account_id and self.emulator is not None:
-            await self.cur_user_item.set_state(status="异常")
-            return await self._reject_account(
-                "MAS 自建账号切换暂不支持模拟器，请改用 MAAEND 内置账号切换"
-            )
-        if account_switch_method == "MAAEND" and account_id:
-            if len(account_id) < 4 or not account_id[-4:].isdigit():
-                await self.cur_user_item.set_state(status="异常")
-                return await self._reject_account(
-                    "MAAEND 内置账号切换需要账号末四位为数字，请检查账号ID"
-                )
+        from .config.binding import ANDROID, PC, validate_device
+        from .tools.account_switch import switch_options
 
-        if self.emulator is None and not self._cloud_web:
-            root_path = self._maaend_root_path()
-            if root_path is None:
-                await self.cur_user_item.set_state(status="异常")
-                return await self._reject_account("MaaEnd 路径未配置")
-            try:
-                loader = MaaEndResourceLoader.get_loaded(root_path)
-            except ValueError as error:
-                await self.cur_user_item.set_state(status="异常")
-                return await self._reject_account(f"MaaEnd 资源加载失败: {error}")
-            if not (
-                loader.has_pretask("GameSetting") or loader.has_pretask("LaunchGamePC")
-            ) or not loader.has_task(_MAAEND_CLOSE_GAME_TASK):
-                await self.cur_user_item.set_state(status="异常")
-                return await self._reject_account(
-                    "当前 MaaEnd 版本不支持托管游戏启动，请更新 MaaEnd 后重试"
-                )
-            if self._launch_mode() == "MaaEnd" and self._game_setting_pretask() is None:
-                await self.cur_user_item.set_state(status="异常")
-                return await self._reject_account(
-                    "当前 MaaEnd 或控制器不支持「MaaEnd 启动」，请选择启动器启动或 MAS 启动"
-                )
+        controller = self.script_config.Game.ControllerType
+        if controller not in (PC, *ANDROID, CLOUD_WEB_CONTROLLER):
+            return await self._reject_account("请重新选择 MaaEnd 控制器")
+        root = self._maaend_root_path()
+        if not root:
+            return await self._reject_account("MaaEnd 路径未配置")
+        try:
+            loader = MaaEndResourceLoader.get_loaded(root)
+            switch_options(account_id, controller, root)
+            if not self._cloud_web:
+                validate_device(self.script_config, self.cur_user_config, self.device)
             if (
-                account_switch_method == "MAAEND"
-                and account_id
-                and not loader.has_task(_MAAEND_ACCOUNT_SWITCH_TASK)
+                self.device is None
+                and controller == PC
+                and controller not in loader.pretask_controllers(_LAUNCH_GAME_PC)
             ):
-                await self.cur_user_item.set_state(status="异常")
-                return await self._reject_account(
-                    "当前 MaaEnd 版本不支持内置账号切换，请更新 MaaEnd 后重试"
-                )
+                raise ValueError("当前 MaaEnd 未提供该控制器的 LaunchGamePC 前置")
+        except ValueError as error:
+            return await self._reject_account(str(error))
 
-        config_base = maaend_config_base(self.cur_user_config.Info.Base)
+        config_base = maaend_config_base(self.cur_user_config.info.mode)
         if config_base == CONFIG_BASE_NATIVE:
             config_file = (
                 Path.cwd() / f"data/{self.script_info.script_id}/Temp/mxu-MaaEnd.json"
@@ -1362,7 +975,14 @@ class AutoProxyTask(AutoProxyWorker):
                 "未找到 MaaEnd 配置文件, 请先完成「MaaEnd 配置」步骤"
             )
 
-        if self.cur_user_config.Info.IfQuickConfig:
+        # 快照不绑定账号，后续 commit 不会写回按日覆写项。
+        account = self.cur_user_config
+        values = account.Task.model_dump()
+        values["sanity_strategy"] = account.info.sanity_strategy
+        self._effective_task = _EffectiveTask.model_construct(
+            **(values | account.get_effective_day_overrides(self._plan_run_at))
+        )
+        if self.cur_user_config.info.if_quick_config:
             self._prepare_auto_collect_routes()
             daily_once_skip_reason = self._daily_once_skip_reason()
             if daily_once_skip_reason is not None:
@@ -1374,10 +994,10 @@ class AutoProxyTask(AutoProxyWorker):
 
     async def _reset_daily_proxy_state(self) -> None:
         """跨日时清零本日代理次数；代理上限与每日一次任务都按东四区日期算。"""
-        self.curdate = datetime.now(tz=UTC4).strftime("%Y-%m-%d")
+        self.curdate = self._plan_run_at.strftime("%Y-%m-%d")
         if self.cur_user_config.Data.LastProxyDate.strftime("%Y-%m-%d") == self.curdate:
             return
-        self.cur_user_config.Data.LastProxyDate = datetime.now(tz=UTC4)
+        self.cur_user_config.Data.LastProxyDate = self._plan_run_at
         await self.cur_user_config.commit()
         self.cur_user_config.Data.ProxyTimes = 0
         await self.cur_user_config.commit()
@@ -1422,8 +1042,8 @@ class AutoProxyTask(AutoProxyWorker):
         self.auto_collect_routes = {}
         self.auto_collect_run_at = None
         if (
-            not self.cur_user_config.Info.IfQuickConfig
-            or not self.cur_user_config.Task.IfAutoCollect
+            not self.cur_user_config.info.if_quick_config
+            or not self.effective_task.IfAutoCollect
         ):
             return
         if self._cloud_web and MAAEND_AUTO_COLLECT_TASK not in self._cloud_web_tasks():
@@ -1434,12 +1054,12 @@ class AutoProxyTask(AutoProxyWorker):
         groups = get_loaded_maaend_options(root_path)["autoCollectGroups"]
         if not groups:
             raise ValueError("MaaEnd 自动采集路线读取失败，请检查安装资源")
-        auto_collect_mode = self.cur_user_config.Task.AutoCollectMode
-        self.auto_collect_run_at = datetime.now(tz=UTC4)
+        auto_collect_mode = self.effective_task.AutoCollectMode
+        self.auto_collect_run_at = self._plan_run_at or datetime.now(tz=UTC4)
         self.auto_collect_routes = _select_auto_collect_routes(
             auto_collect_mode,
             {
-                key: getattr(self.cur_user_config.Task, key)
+                key: getattr(self.effective_task, key)
                 for key in ("AutoCollectRoutes", "AutoCollectCommonRoutes")
             },
             groups,
@@ -1451,7 +1071,7 @@ class AutoProxyTask(AutoProxyWorker):
         return {
             MAAEND_DELIVERY_TASK,
             MAAEND_AUTO_COLLECT_TASK,
-            *_load_json_list(self.cur_user_config.Task.DailyOnceTasks),
+            *_load_json_list(self.effective_task.DailyOnceTasks),
         }
 
     def _daily_task_records(self) -> dict[str, str]:
@@ -1477,15 +1097,18 @@ class AutoProxyTask(AutoProxyWorker):
     def _quick_sanity_task_enabled(self, task_name: str) -> bool:
         """分别读取协议空间与基质开关，轮换计划只影响对应任务。"""
         if task_name == "AutoEssence":
-            return self.cur_user_config.Task.IfAutoEssence and (
-                self.cur_user_config.Info.AutoEssenceMode == "Native"
-                or self.cur_user_config.get_effective_essence_task_key() is not None
+            return self.effective_task.IfAutoEssence and (
+                self.cur_user_config.info.auto_essence_mode == "Native"
+                or self.cur_user_config.get_effective_essence_task_key(
+                    self._plan_run_at
+                )
+                is not None
             )
-        if not self.cur_user_config.Task.IfProtocolSpace:
+        if not self.effective_task.IfProtocolSpace:
             return False
-        if self.cur_user_config.Info.SanityStrategy != "MAS":
+        if self.effective_sanity_strategy != "MAS":
             return True
-        key, _ = self.cur_user_config.get_effective_sanity_task_key()
+        key, _ = self.cur_user_config.get_effective_sanity_task_key(self._plan_run_at)
         return key["SanityTaskType"] != "Essence"
 
     async def _mark_daily_once_tasks_completed(
@@ -1533,19 +1156,14 @@ class AutoProxyTask(AutoProxyWorker):
         if self._skipped_reason is not None:
             return
 
-        if not self._cloud_web and self.device is None:
-            raise ValueError("账号未选择游戏设备，请配置独立设备或继承托管设备")
-
         self.maaend_process_manager = ProcessManager()
-        if self.emulator is None:
-            self.game_process_manager = ClientProcess(device=self.device)
         self.wait_event = asyncio.Event()
         self.user_start_time = datetime.now()
         self.log_start_time = datetime.now().astimezone()
 
         # ── 推送详情开关（在专项侧，不在 log_box）：关闭时不创建采集会话 ──
         # 该账号 push_log 保持为空，报告聚合自然只有结果行
-        self.push_log_mode = self.cur_user_config.Notify.PushLogMode
+        self.push_log_mode = self.cur_user_config.notify.push_log_mode
         self.push_log_enabled = self.push_log_mode != "关闭"
 
         maaend_root_path = self.script_config.Info.Path
@@ -1560,7 +1178,7 @@ class AutoProxyTask(AutoProxyWorker):
             (1, 23), "%Y-%m-%d %H:%M:%S.%f", self.check_log
         )
 
-        if not self.cur_user_config.Info.IfQuickConfig:
+        if not self.cur_user_config.info.if_quick_config:
             self.first_run_mode = "Routine"
             self.completed_phases = {
                 mode: mode != "Routine" for mode in MAAEND_RUN_MOOD_BOOK
@@ -1683,12 +1301,12 @@ class AutoProxyTask(AutoProxyWorker):
         """覆写常规配置下按 MAS 任务开关与 MaaEnd 配置判断阶段是否可执行。"""
 
         if mode == "Delivery":
-            if not self.cur_user_config.Task.IfSeizeDeliveryJobs:
+            if not self.effective_task.IfSeizeDeliveryJobs:
                 return "覆写常规配置未开启抢委托送货", False
             task_name = MAAEND_DELIVERY_TASK
             task_label = "抢委托送货"
         elif mode == "AutoCollect":
-            if not self.cur_user_config.Task.IfAutoCollect:
+            if not self.effective_task.IfAutoCollect:
                 return "覆写常规配置未开启自动采集", False
             if not any(self.auto_collect_routes.values()):
                 return "今日采集周期无待执行路线", False
@@ -1702,9 +1320,9 @@ class AutoProxyTask(AutoProxyWorker):
                 ) or self._daily_once_task_done(name):
                     continue
                 native = (
-                    self.cur_user_config.Info.SanityStrategy == "Native"
+                    self.effective_sanity_strategy == "Native"
                     if name == "ProtocolSpace"
-                    else self.cur_user_config.Info.AutoEssenceMode == "Native"
+                    else self.cur_user_config.info.auto_essence_mode == "Native"
                 )
                 if not native:
                     if self._maaend_task_supported(name) is not False:
@@ -1716,7 +1334,7 @@ class AutoProxyTask(AutoProxyWorker):
                     return None, False
             if tasks is None:
                 if any(
-                    getattr(self.cur_user_config.Task, f"If{name}")
+                    getattr(self.effective_task, f"If{name}")
                     and not self._daily_once_task_done(name)
                     for name in MAAEND_TASKS
                 ):
@@ -1738,7 +1356,7 @@ class AutoProxyTask(AutoProxyWorker):
                 }:
                     continue
                 enabled = (
-                    getattr(self.cur_user_config.Task, f"If{task_name}")
+                    getattr(self.effective_task, f"If{task_name}")
                     if task_name in MAAEND_TASKS
                     else task.get("enabled", False)
                 )
@@ -1801,10 +1419,6 @@ class AutoProxyTask(AutoProxyWorker):
                         self._cloud_web_login_required = True
                         self.retryable = False
                         return _CLOUD_WEB_LOGIN_MESSAGE
-                elif self.emulator is None and self.game_launch_result_path.is_file():
-                    result = _utils_io.read_file(self.game_launch_result_path)
-                    if result["error"] is not None:
-                        return str(result["error"])
                 await asyncio.sleep(0.5)
 
         await self.maaend_log_monitor.start_monitor_process(process, "stdout")
@@ -1984,11 +1598,10 @@ class AutoProxyTask(AutoProxyWorker):
         await self.run_user_scripts_before()
 
         run_times_limit = self.script_config.Run.RunTimesLimit
-        if_quick_config = self.cur_user_config.Info.IfQuickConfig
+        if_quick_config = self.cur_user_config.info.if_quick_config
         i = 0
         mode_order = list(MAAEND_RUN_MOOD_BOOK)
         mode_index = 0
-        keep_game_for_login_retry = False
         while mode_index < len(mode_order):
             self.stage = mode_order[mode_index]
             stage_label = (
@@ -2011,6 +1624,7 @@ class AutoProxyTask(AutoProxyWorker):
                 self.task_dict = None
                 continue
             i += 1
+            self._replay.started = False
             self._attempt_start_ns = time_ns()
             begin_attempt(self, i, phase=self.stage)
             self._attempt_screenshot_paths.clear()
@@ -2031,10 +1645,8 @@ class AutoProxyTask(AutoProxyWorker):
             )
 
             await self.script_info.set_log("正在启动游戏...")
-            account_switch_method = self._account_switch_method()
-            use_mas_account_switch = account_switch_method == "MAS"
             cloud_adb = str(self.script_config.Game.ControllerType) == "CloudADB"
-            if cloud_adb and str(self.cur_user_config.Info.Id).strip():
+            if cloud_adb and str(self.cur_user_config.info.id).strip():
                 self.retryable = False
                 await self.handle_pre_maaend_error(
                     "云终末地暂不支持自动切号，请清空账号并先登录游戏",
@@ -2042,37 +1654,25 @@ class AutoProxyTask(AutoProxyWorker):
                 )
                 break
             # 先写入并判断本阶段任务表，设备信息只在打开模拟器后接入。
-            emulator = self.emulator
-            if emulator is not None and self.task_dict is None:
-                await self.set_maaend(None)
-
-            # 三种 PC 启动方式均由 MAS 编排，游戏就绪后再进入账号切换与任务。
+            android = self.script_config.Game.ControllerType in ("ADB", "CloudADB")
             try:
-                if emulator is None:
+                if self.task_dict is None or not android:
                     await self.set_maaend(None)
                 has_runnable_task = self._has_runnable_task(cloud_adb=cloud_adb)
                 if has_runnable_task and not self._cloud_web:
                     self.game_start_attempted = True
-                    if emulator is None:
-                        await self._start_game(
-                            preserve_running_game=keep_game_for_login_retry
-                        )
-                    else:
-                        logger.info(
-                            f"启动模拟器: {game_device_id(self.cur_user_config, device=self.device)}"
-                        )
+                    self.device_close_pending = self.device is not None
+                    if not android:
+                        pc_target = await self._start_game()
+                    elif self.device:
                         point(self, "start_game")
-                        # 设备票由 L2 持有；账号释放时不自动关闭模拟器。
-                        self.emulator_info = await emulator.open(
-                            game_device_id(self.cur_user_config, device=self.device),
-                            "" if cloud_adb else "com.hypergryph.endfield",
+                        await self.device.open()
+                        self.emulator_info = await self.device.control.device_info(
+                            self.device.device_uid
                         )
             except Exception as e:
-                # 启动阶段失败后游戏状态不再可信：清除保留标记，避免下一轮
-                # 启动沿用 preserve_running_game 跳过启动器游戏设置
-                keep_game_for_login_retry = False
                 await self.handle_pre_maaend_error(
-                    "游戏启动失败" if emulator is None else "模拟器启动失败",
+                    "模拟器启动失败" if android else "游戏启动失败",
                     e,
                     kill_game=self.game_start_attempted,
                 )
@@ -2084,32 +1684,8 @@ class AutoProxyTask(AutoProxyWorker):
                 )
                 break
 
-            account_id = str(self.cur_user_config.Info.Id).strip()
-            if use_mas_account_switch and account_id:
-                from .tools.login import LoginNotReadyError, login
-
-                try:
-                    await self.script_info.set_log("正在由 MAS 自建流程切换账号...")
-                    await login(
-                        account_id,
-                        self.emulator_info,
-                        restart_game=self._restart_game_after_update,
-                        on_error_screenshot=self._record_error_screenshot,
-                    )
-                except Exception as error:
-                    keep_game_for_login_retry = (
-                        isinstance(error, LoginNotReadyError) and i < run_times_limit
-                    )
-                    await self.handle_pre_maaend_error(
-                        "MAS 自建账号切换失败",
-                        error,
-                        kill_game=not keep_game_for_login_retry,
-                    )
-                    continue
-                keep_game_for_login_retry = False
-                logger.info(f"账号 {self.cur_user_item.user_id} MAS 自建账号切换成功")
-                await self.script_info.set_log("MAS 自建账号切换完成")
-            elif account_id:
+            account_id = str(self.cur_user_config.info.id).strip()
+            if account_id:
                 logger.info(
                     f"账号 {self.cur_user_item.user_id} 将由 MAAEND 内置任务切换账号"
                 )
@@ -2124,7 +1700,7 @@ class AutoProxyTask(AutoProxyWorker):
                     else "游戏已启动，未配置账号，跳过账号切换"
                 )
 
-            if self.emulator is not None:
+            if android:
                 await self.set_maaend(self.emulator_info)
 
             if not self._has_runnable_task(cloud_adb=cloud_adb):
@@ -2147,6 +1723,16 @@ class AutoProxyTask(AutoProxyWorker):
                 self._cloud_web_login_log = CloudWebLoginLog(
                     self.maaend_log_path.parent
                 )
+            elif not android:
+                try:
+                    await asyncio.to_thread(
+                        _confirm_pc_window, self.maaend_root_path, pc_target
+                    )
+                except Exception as error:
+                    await self.handle_pre_maaend_error(
+                        "游戏窗口核验失败", error, kill_game=True
+                    )
+                    continue
             point(self, "start_script")
             await self.maaend_process_manager.open_process(
                 self.maaend_exe_path,
@@ -2157,6 +1743,7 @@ class AutoProxyTask(AutoProxyWorker):
                 stdout=asyncio.subprocess.PIPE,
                 owned=not self._cloud_web,
             )
+            self._replay.started = True
             # 只有进程真的起来了才算一次 MXU 启动；否则 debug/ 里还是上一轮的残留。
             self._mxu_launch_count += 1
             if not self._cloud_web:
@@ -2219,7 +1806,20 @@ class AutoProxyTask(AutoProxyWorker):
                 )
 
                 # 中止相关程序
-                await self.kill_managed_process(kill_game=not self._cloud_web)
+                async with self._replay_before_stop(
+                    final=self._cloud_web_login_required
+                    or (
+                        (i >= run_times_limit or not self.retryable)
+                        and (
+                            self.stage == "Delivery"
+                            or all(
+                                self.completed_phases[name]
+                                for name in mode_order[mode_index + 1 :]
+                            )
+                        )
+                    )
+                ):
+                    await self.kill_managed_process(kill_game=not self._cloud_web)
 
                 # MXU 已退出，这次尝试的现场要赶在更新接管或下一次重试启动 MXU
                 # 之前取证，因为 MXU 一启动就会清空 debug/。
@@ -2250,8 +1850,7 @@ class AutoProxyTask(AutoProxyWorker):
         return any(
             any(tasks.values())
             for name, tasks in (self.task_dict or {}).items()
-            if not cloud_adb
-            or self.task_name_map.get(name) != _MAAEND_ANDROID_OPEN_GAME_TASK
+            if self.task_name_map.get(name) != _MAAEND_ANDROID_OPEN_GAME_TASK
         )
 
     async def handle_pre_maaend_error(
@@ -2323,58 +1922,11 @@ class AutoProxyTask(AutoProxyWorker):
         await self.kill_game_process()
 
     async def kill_game_process(self) -> None:
-        """按本轮使用的游戏入口关闭进程。"""
-
         if self._cloud_web:
             await self._close_cloud_shell()
-            return
-        if self.emulator is None:
-            async with _launcher_automation():
-                if (
-                    self.launcher_runtime_path is not None
-                    and _LAUNCHER_OWNERS.get(
-                        (self.launcher_session_id, self.launcher_runtime_path)
-                    )
-                    is not self.launcher_owner
-                    or self.launcher_runtime_path is None
-                    and self._launch_mode() != "MaaEnd"
-                ):
-                    logger.info("启动器已由其他会话接管或尚未启动，跳过旧会话清理")
-                    return
-                await self._kill_game_process_unlocked()
-            return
-        await self._kill_game_process_unlocked()
-
-    async def _kill_game_process_unlocked(self) -> None:
-        """执行进程清理；启动器模式由调用方持锁并确认会话归属。"""
-
-        if self.emulator is None:
-            logger.info("中止终末地进程")
-            point(self, "stop_game")
-            if self._launcher_started_at is not None:
-                await self._kill_launcher_process()
-            try:
-                if self._launcher_started_at is None:
-                    await self.game_process_manager.kill()
-                elif client_path := client_executable_path(
-                    self.cur_user_config, device=self.device
-                ):
-                    await self.game_process_manager.stop_launcher_client(
-                        client_path, self._launcher_started_at
-                    )
-            except Exception as error:
-                logger.opt(exception=True).warning(f"终末地进程管理器清理失败: {error}")
-            if self._launcher_started_at is None:
-                await self._kill_launcher_process()
-        else:
-            try:
-                logger.info("中止模拟器进程")
-                await close_emulator(
-                    self,
-                    index=game_device_id(self.cur_user_config, device=self.device),
-                )
-            except Exception as e:
-                logger.opt(exception=True).warning(f"关闭模拟器失败: {e}")
+        elif self.device and self.device_close_pending:
+            await self.device.close()
+            self.device_close_pending = False
 
     def _maaend_task_option_supported(self, task_name: str, option_name: str) -> bool:
         """读取当前安装的 MaaEnd 是否声明了指定配置项。"""
@@ -2591,148 +2143,12 @@ class AutoProxyTask(AutoProxyWorker):
             option_values["AutoUseSpMedication"] = {
                 "type": "select",
                 "caseName": "UseMedication"
-                if self.cur_user_config.Task.IfAutoUseSpMedication
+                if self.effective_task.IfAutoUseSpMedication
                 else "EndTask",
             }
 
         # 旧版曾把该字段写入任务选项；清掉后避免新版把它当成未知选项。
         option_values.pop("AutoEssenceSpecifiedLocation", None)
-
-    def _configure_resolution_restore(
-        self, tasks: list[dict[str, Any]]
-    ) -> dict[str, Any] | None:
-        """仅在最后一个实际阶段，通过 MaaEnd 关闭游戏任务恢复显示与自动 HDR 设置。"""
-        resolution = self.script_config.Game.RestoreResolution
-        restore_hdr = self.script_config.Game.RestoreAutoHDR
-        restore_resolution = bool(resolution and resolution != "Off")
-        if (
-            (not restore_resolution and restore_hdr == "Unchanged")
-            or (not self.script_config.Game.CloseOnFinish)
-            or (self.emulator is not None)
-        ):
-            return None
-        original = (
-            self._read_original_game_settings() if resolution == "Original" else None
-        )
-        stages = list(MAAEND_RUN_MOOD_BOOK)
-        is_last_stage = all(
-            self.completed_phases[stage]
-            for stage in stages[stages.index(self.stage) + 1 :]
-        )
-        close_tasks = [task for task in tasks if task.get("taskName") == "CloseGamePC"]
-        if not is_last_stage:
-            # 保留阶段切换要求的关闭游戏，但不要提前恢复游戏设置。
-            for task in close_tasks:
-                task.setdefault("optionValues", {})["CloseGamePCApplyGameSetting"] = {
-                    "type": "switch",
-                    "value": False,
-                }
-            return None
-        if resolution == "Original" and original is None:
-            logger.warning("无法读取启动前的终末地注册表显示设置，本轮跳过关闭时恢复")
-            restore_resolution = False
-            if restore_hdr == "Unchanged":
-                for task in close_tasks:
-                    task.setdefault("optionValues", {})[
-                        "CloseGamePCApplyGameSetting"
-                    ] = {
-                        "type": "switch",
-                        "value": False,
-                    }
-                return None
-        required_options = ["CloseGamePCApplyGameSetting"]
-        if restore_hdr != "Unchanged":
-            required_options.append("CloseGamePCAutoHDR")
-        if restore_resolution:
-            required_options.extend(
-                (
-                    "CloseGamePCGameSettingDisplayType",
-                    "CloseGamePCGameSettingResolution",
-                )
-            )
-        if self._maaend_task_supported("CloseGamePC") is not True or not all(
-            self._maaend_task_option_supported("CloseGamePC", name)
-            for name in required_options
-        ):
-            raise ValueError(
-                "当前 MaaEnd 不支持关闭游戏时恢复所选设置，请更新 MaaEnd 或关闭此设置"
-            )
-        close_task = (
-            close_tasks[0]
-            if close_tasks
-            else {
-                "id": "automas-restore-resolution",
-                "taskName": "CloseGamePC",
-                "enabledByController": {
-                    str(self.script_config.Game.ControllerType): True
-                },
-                "optionValues": {},
-            }
-        )
-        tasks[:] = [task for task in tasks if task.get("taskName") != "CloseGamePC"]
-        close_task["enabled"] = True
-        close_task.setdefault("enabledByController", {})[
-            str(self.script_config.Game.ControllerType)
-        ] = True
-        tasks.append(close_task)
-        values = close_task.setdefault("optionValues", {})
-        values["CloseGamePCApplyGameSetting"] = {"type": "switch", "value": True}
-        if restore_hdr != "Unchanged":
-            values["CloseGamePCAutoHDR"] = {"type": "select", "caseName": restore_hdr}
-        if restore_resolution:
-            display_type = (
-                original[2]
-                if original is not None
-                else str(self.script_config.Game.RestoreDisplayType or "Window")
-            )
-            if display_type not in {"Window", "Fullscreen"}:
-                display_type = "Window"
-            if resolution == "Original":
-                assert original is not None
-                width, height = str(original[0]), str(original[1])
-            elif resolution == "Custom":
-                width = str(self.script_config.Game.RestoreResolutionWidth)
-                height = str(self.script_config.Game.RestoreResolutionHeight)
-            else:
-                width, height = resolution.split("x")
-            values["CloseGamePCGameSettingDisplayType"] = {
-                "type": "select",
-                "caseName": display_type,
-            }
-            values["CloseGamePCGameSettingResolution"] = {
-                "type": "input",
-                "values": {
-                    "CloseGamePCGameSettingResolutionWidth": width,
-                    "CloseGamePCGameSettingResolutionHeight": height,
-                },
-            }
-        return close_task
-
-    def _read_original_game_settings(self) -> tuple[int, int, str] | None:
-        """读取并缓存本轮启动前的注册表分辨率和显示模式。"""
-
-        if self.original_game_settings_read:
-            return self.original_game_settings
-        self.original_game_settings_read = True
-
-        from auto_mas_core.host.task_maafw_game_resolution import (
-            read_unity_display_type,
-            read_unity_resolution,
-        )
-
-        game_path = str(
-            client_executable_path(self.cur_user_config, device=self.device) or ""
-        ).strip()
-        if not game_path:
-            return None
-        exe_path = Path(game_path)
-        resolution = read_unity_resolution(exe_path)
-        display_type = read_unity_display_type(
-            exe_path, preferred_value_name="video_full_screen_h1998742411"
-        )
-        if resolution is not None and display_type is not None:
-            self.original_game_settings = (*resolution, display_type)
-        return self.original_game_settings
 
     async def set_maaend(self, device_info: DeviceInfo | None) -> None:
         """写入 MaaEnd 运行前配置"""
@@ -2755,7 +2171,7 @@ class AutoProxyTask(AutoProxyWorker):
                 self.maaend_set_path / "mxu-MaaEnd.json"
             )
 
-        config_base = maaend_config_base(self.cur_user_config.Info.Base)
+        config_base = maaend_config_base(self.cur_user_config.info.mode)
         maaend_config_path = (
             Path.cwd() / f"data/{self.script_info.script_id}/Temp"
             if config_base == CONFIG_BASE_NATIVE
@@ -2831,6 +2247,20 @@ class AutoProxyTask(AutoProxyWorker):
             or maaend_instance.get("customName")
             or "AUTO-MAS"
         )
+        controller_type = str(self.script_config.Game.ControllerType)
+        maaend_instance["controllerName"] = controller_type
+        if controller_type in ("ADB", "CloudADB") and self.device is None:
+            saved = maaend_instance.get("savedDevice") or {}
+            name = saved.get("adbDeviceName")
+            if not name:
+                raise ValueError(
+                    "请选择模拟器或在 MaaEnd 配置中指定可连接的原生 ADB 设备"
+                )
+            from maa.toolkit import Toolkit
+
+            available = await asyncio.to_thread(Toolkit.find_adb_devices)
+            if sum(dev.name == name for dev in available) != 1:
+                raise ValueError("原生 ADB 设备未连接或名称不唯一，请重新选择模拟器")
         if device_info is not None:
             from auto_mas_core.host import core
 
@@ -2861,27 +2291,22 @@ class AutoProxyTask(AutoProxyWorker):
                 or task.get("taskName") == "__MXU_KILLPROC__"
             ]
 
-        if_quick_config = self.cur_user_config.Info.IfQuickConfig
+        if_quick_config = self.cur_user_config.info.if_quick_config
         if if_quick_config:
             self._drop_removed_medication_task(maaend_tasks)
 
-        account_id = str(self.cur_user_config.Info.Id).strip()
+        account_id = str(self.cur_user_config.info.id).strip()
         if not self._cloud_web and (if_quick_config or account_id):
             replace_account_switch_task(
+                root=self.maaend_root_path,
                 tasks=maaend_tasks,
-                account_id=account_id
-                if self._account_switch_method() == "MAAEND"
-                else "",
+                account_id=account_id,
                 controller_type=str(self.script_config.Game.ControllerType),
                 task_id=f"mas{self.cur_user_uid.hex[:4]}",
             )
 
         cloud_launch_task = None
-        if (
-            device_info is not None
-            and str(self.script_config.Game.ControllerType) == "CloudADB"
-        ):
-            maaend_instance["controllerName"] = "CloudADB"
+        if controller_type in ("ADB", "CloudADB"):
             if self._maaend_task_supported(_MAAEND_ANDROID_OPEN_GAME_TASK) is not True:
                 raise ValueError("当前 MaaEnd 不支持安卓启动游戏任务，请更新 MaaEnd")
             # 游戏启动由上游任务完成，其选项决定客户端；先于账号切换执行。
@@ -2889,75 +2314,38 @@ class AutoProxyTask(AutoProxyWorker):
                 maaend_tasks,
                 task_name=_MAAEND_ANDROID_OPEN_GAME_TASK,
                 task_id="automas-android-open-game",
-                controller_type="CloudADB",
+                controller_type=controller_type,
                 enabled=True,
                 first=True,
             )
 
-        if self.emulator is None and not self._cloud_web:
-            controller_type = str(self.script_config.Game.ControllerType)
-            setting_pretask = self._game_setting_pretask()
-            if setting_pretask is not None:
-                auto_hdr = self.script_config.Game.AutoHDR
-                apply_hdr = (
-                    setting_pretask == _MAAEND_LAUNCH_GAME_PRETASK
-                    and auto_hdr != "Unchanged"
-                )
-                if apply_hdr:
-                    interface = load_interface_model(self.maaend_root_path)
-                    if (
-                        "LaunchGamePCAutoHDR"
-                        not in build_task_option_maps(interface)[setting_pretask]
-                    ):
-                        raise ValueError(
-                            "当前 MaaEnd 不支持自动 HDR 设置，请更新 MaaEnd"
-                        )
-                apply_settings = self.stage == self.first_run_mode and (
-                    self.script_config.Game.SetResolution or apply_hdr
-                )
-                # 保存的配置可能早于当前资源；先补齐入口，再覆写本轮托管开关。
-                _place_managed_task(
-                    maaend_tasks,
-                    task_name=setting_pretask,
-                    task_id=(
-                        "automas-launch-game"
-                        if setting_pretask == _MAAEND_LAUNCH_GAME_PRETASK
-                        else "automas-gamesetting"
-                    ),
-                    controller_type=controller_type,
-                    enabled=False,
-                    first=True,
-                )
-                for task in maaend_tasks:
-                    if task["taskName"] == _MAAEND_LAUNCH_GAME_PRETASK:
-                        task["optionValues"]["LaunchGamePCGameSetting"] = {
-                            "type": "switch",
-                            "value": apply_settings,
-                        }
-                        if apply_hdr:
-                            task["optionValues"]["LaunchGamePCAutoHDR"] = {
-                                "type": "select",
-                                "value": auto_hdr,
-                            }
-                    if task["taskName"] == setting_pretask:
-                        self.launcher_game_setting_options = task["optionValues"]
-            # 上游预任务在 MXU 外按所选方式执行；保存的其他版本入口也必须禁用。
+        if controller_type == "Win32-Front":
+            actions = maaend_instance.get("preActions")
+            if isinstance(actions, list):
+                actions[:] = [
+                    item
+                    for item in actions
+                    if item.get("id") != _AUTOMAS_GAME_PRE_ACTION_ID
+                ]
             for task in maaend_tasks:
-                if task["taskName"] in {
-                    _MAAEND_GAME_SETTING_PRETASK,
-                    _MAAEND_LAUNCH_GAME_PRETASK,
-                }:
+                if (
+                    task.get("taskName") == _MAAEND_CLOSE_GAME_TASK
+                    and task.get("enabled")
+                    and self.device
+                ):
+                    raise ValueError("绑定鹰角启动器时请停用原生 CloseGamePC 任务")
+                if task.get("taskName") == _MAAEND_LAUNCH_GAME_PRETASK:
+                    self.launcher_game_setting_options = dict(
+                        task.get("optionValues") or {}
+                    )
                     task["enabled"] = False
-        if self.emulator is None:
-            self.game_launch_result_path.unlink(missing_ok=True)
-            _configure_game_pre_action(
-                maaend_instance,
-                launcher_path="",
-                game_path="",
-                game_arguments="",
-                result_path=self.game_launch_result_path,
-                enabled=False,
-            )
+            if not self.device:
+                options = self.launcher_game_setting_options
+                hdr = self.script_config.Game.AutoHDR
+                apply = self.script_config.Game.SetResolution or hdr != "Unchanged"
+                options["LaunchGamePCGameSetting"] = {"type": "switch", "value": apply}
+                if hdr != "Unchanged":
+                    options["LaunchGamePCAutoHDR"] = {"type": "select", "value": hdr}
 
         # 加载 i18n 配置
         settings = maaend_set["settings"]
@@ -3010,8 +2398,8 @@ class AutoProxyTask(AutoProxyWorker):
 
         sanity_task_key = {}
         sanity_task_type = ""
-        native_sanity = self.cur_user_config.Info.SanityStrategy == "Native"
-        inventory_sanity = self.cur_user_config.Info.SanityStrategy == "Inventory"
+        native_sanity = self.effective_sanity_strategy == "Native"
+        inventory_sanity = self.effective_sanity_strategy == "Inventory"
         essence_key = None
         if if_quick_config:
             if (
@@ -3021,14 +2409,18 @@ class AutoProxyTask(AutoProxyWorker):
             ):
                 if not inventory_sanity:
                     sanity_task_key, _ = (
-                        self.cur_user_config.get_effective_sanity_task_key()
+                        self.cur_user_config.get_effective_sanity_task_key(
+                            self._plan_run_at
+                        )
                     )
                     sanity_task_type = sanity_task_key["SanityTaskType"]
                 self._ensure_sanity_task(maaend_tasks, "ProtocolSpace")
             if self._quick_sanity_task_enabled("AutoEssence") and (
                 cloud_web_tasks is None or "AutoEssence" in cloud_web_tasks
             ):
-                essence_key = self.cur_user_config.get_effective_essence_task_key()
+                essence_key = self.cur_user_config.get_effective_essence_task_key(
+                    self._plan_run_at
+                )
                 if essence_key is not None:
                     self._ensure_sanity_task(maaend_tasks, "AutoEssence")
             # 两个原生任务在同一队列中运行，库存保持先于基质刷取。
@@ -3043,35 +2435,6 @@ class AutoProxyTask(AutoProxyWorker):
             )
             for index, task in zip(indices, ordered, strict=True):
                 maaend_tasks[index] = task
-
-        # 补齐业务任务后再放置关闭游戏任务，避免理智任务落到关游戏之后。
-        if self.emulator is None and not self._cloud_web:
-            remaining_modes = list(MAAEND_RUN_MOOD_BOOK)[
-                list(MAAEND_RUN_MOOD_BOOK).index(self.stage) + 1 :
-            ]
-            has_later_mode = any(
-                not self.completed_phases[mode] for mode in remaining_modes
-            )
-            close_after_mode = (
-                has_later_mode
-                and self.script_config.Run.TaskTransitionMethod == "ExitGame"
-                or (not has_later_mode and self.script_config.Game.CloseOnFinish)
-            )
-            if if_quick_config or close_after_mode:
-                _place_managed_task(
-                    maaend_tasks,
-                    task_name=_MAAEND_CLOSE_GAME_TASK,
-                    task_id="automas-close-game",
-                    controller_type=str(self.script_config.Game.ControllerType),
-                    enabled=close_after_mode,
-                    first=False,
-                )
-
-        restore_task = (
-            None
-            if self._cloud_web
-            else self._configure_resolution_restore(maaend_tasks)
-        )
 
         if self.task_dict is None:
             # 首次运行时按 MAS 配置生成本轮任务表，后续重试只收束这张表
@@ -3095,7 +2458,7 @@ class AutoProxyTask(AutoProxyWorker):
                         native = (
                             native_sanity
                             if task_name_value == "ProtocolSpace"
-                            else self.cur_user_config.Info.AutoEssenceMode == "Native"
+                            else self.cur_user_config.info.auto_essence_mode == "Native"
                         )
                         task_enabled = self._quick_sanity_task_enabled(
                             task_name_value
@@ -3108,16 +2471,16 @@ class AutoProxyTask(AutoProxyWorker):
                             sanity_configured.add(task_name_value)
                     elif task_name_value == MAAEND_DELIVERY_TASK:
                         task_enabled = getattr(
-                            self.cur_user_config.Task, f"If{MAAEND_DELIVERY_TASK}"
+                            self.effective_task, f"If{MAAEND_DELIVERY_TASK}"
                         )
                     elif task_name_value == MAAEND_AUTO_COLLECT_TASK:
                         task_enabled = bool(
-                            self.cur_user_config.Task.IfAutoCollect
+                            self.effective_task.IfAutoCollect
                             and any(self.auto_collect_routes.values())
                         )
                     elif task_name_value in MAAEND_TASKS:
                         task_enabled = getattr(
-                            self.cur_user_config.Task, f"If{task_name_value}"
+                            self.effective_task, f"If{task_name_value}"
                         )
 
                 if if_quick_config:
@@ -3144,7 +2507,7 @@ class AutoProxyTask(AutoProxyWorker):
                     native = (
                         native_sanity
                         if name == "ProtocolSpace"
-                        else self.cur_user_config.Info.AutoEssenceMode == "Native"
+                        else self.cur_user_config.info.auto_essence_mode == "Native"
                     )
                     if (
                         native
@@ -3205,12 +2568,6 @@ class AutoProxyTask(AutoProxyWorker):
                     task["id"], False
                 )
 
-            if restore_task is task:
-                # 独立送货/采集阶段也须在末尾执行恢复；重试时同样不能漏掉。
-                task["enabled"] = True
-                self.task_dict.setdefault(task_name, {})[task["id"]] = True
-                self.task_name_map[task_name] = task_name_value
-
             if cloud_launch_task is task:
                 # 模拟器可能在失败重试后重启，每轮都交由上游重新启动游戏。
                 task["enabled"] = True
@@ -3225,12 +2582,12 @@ class AutoProxyTask(AutoProxyWorker):
                 task["optionValues"]["SeizeDeliveryJobsReward"] = {
                     "type": "input",
                     "values": {
-                        "Reward": str(self.cur_user_config.Task.SeizeDeliveryJobsReward)
+                        "Reward": str(self.effective_task.SeizeDeliveryJobsReward)
                     },
                 }
                 task["optionValues"]["SeizeDeliveryJobsCommissionSource"] = {
                     "type": "select",
-                    "caseName": self.cur_user_config.Task.SeizeDeliveryJobsCommissionSource,
+                    "caseName": self.effective_task.SeizeDeliveryJobsCommissionSource,
                 }
             elif if_quick_config and task_name_value == MAAEND_AUTO_COLLECT_TASK:
                 MaaEndResourceLoader.get_loaded(
@@ -3245,9 +2602,9 @@ class AutoProxyTask(AutoProxyWorker):
                     self.maaend_root_path
                 ).write_inventory_options(
                     task=task,
-                    limits=self.cur_user_config.Task.SupplyPlanLimits,
-                    claim_mode=self.cur_user_config.Task.ProtocolSpaceObtainModeClaim,
-                    use_medication=self.cur_user_config.Task.IfAutoUseSpMedication,
+                    limits=self.effective_task.SupplyPlanLimits,
+                    claim_mode=self.effective_task.ProtocolSpaceObtainModeClaim,
+                    use_medication=self.effective_task.IfAutoUseSpMedication,
                 )
             elif (
                 if_quick_config
@@ -3308,7 +2665,7 @@ class AutoProxyTask(AutoProxyWorker):
                     task["optionValues"]["ProtocolSpaceUseSpMedication"] = {
                         "type": "select",
                         "caseName": "UseMedication"
-                        if self.cur_user_config.Task.IfAutoUseSpMedication
+                        if self.effective_task.IfAutoUseSpMedication
                         else "EndTask",
                     }
                 reward_option = sanity_task_key.get("RewardsSetOption")
@@ -3501,7 +2858,7 @@ class AutoProxyTask(AutoProxyWorker):
                         ):
                             task_index[task_name]["index"] += 1
 
-                    if self.cur_user_config.Info.IfQuickConfig:
+                    if self.cur_user_config.info.if_quick_config:
                         await self._mark_daily_once_tasks_completed(
                             completed_task_names
                         )
@@ -3596,13 +2953,13 @@ class AutoProxyTask(AutoProxyWorker):
         return find()
 
     async def _failure_window_handle(self) -> int | None:
-        game_path = (
-            client_executable_path(self.cur_user_config, device=self.device)
-            or self.script_config.Game.Path
-        )
-        if game_path is None:
+        if self.script_config.Game.ControllerType != "Win32-Front":
             return None
-        return await asyncio.to_thread(self.find_failure_window, game_path)
+        expected = self.device.control.config.info.path if self.device else None
+        target = await asyncio.to_thread(_pc_client, expected)
+        if target is None:
+            return None
+        return await asyncio.to_thread(self.find_failure_window, Path(target.exe))
 
     async def _capture_failure_shot(self) -> Path | None:
         if self._attempt_start_ns is None:
@@ -3620,7 +2977,7 @@ class AutoProxyTask(AutoProxyWorker):
             # 网页壳失败截图由 MaaEnd 按 CloudWeb 的截图方式生成。
             return None
 
-        if self.emulator is None:
+        if self.script_config.Game.ControllerType == "Win32-Front":
             hwnd = await self._failure_window_handle()
             if hwnd is None:
                 return None
@@ -3628,8 +2985,7 @@ class AutoProxyTask(AutoProxyWorker):
         else:
             if self.emulator_info is None:
                 return None
-            index = game_device_id(self.cur_user_config, device=self.device)
-            host_adb = await resolve_host_adb(self, index=index)
+            host_adb = await device_adb(self.device)
             if host_adb is not None:
                 from PIL import Image
 
@@ -3637,11 +2993,7 @@ class AutoProxyTask(AutoProxyWorker):
                 with Image.open(io.BytesIO(data)) as source:
                     image = source.convert("RGB")
             else:
-                device_ref = resolve_device_ref(self.emulator, index)
-                if device_ref is not None and device_ref.emulator_type == "avd":
-                    # 私有通道不可用时不能回落到共享 ADB server。
-                    return None
-                adb_path = self.emulator.get_adb_path()
+                adb_path = self.device.control.get_adb_path()
                 if not adb_path:
                     return None
                 image = await self.capture_adb(adb_path, self.emulator_info.adb_address)
@@ -3652,6 +3004,8 @@ class AutoProxyTask(AutoProxyWorker):
         shot = await self._failure_capture.run(self._capture_failure_shot, once=True)
         if shot is not None:
             self._record_error_screenshot(shot)
+            if (log := getattr(self, "cur_user_log", None)) is not None:
+                self._failure_shots[log.uid] = shot
 
     async def _archive_failure_logs(self, *, label: str) -> bool:
         """在 MXU 退出后、下次启动清日志前归档；重复调用等待同一作业。
@@ -3733,6 +3087,16 @@ class AutoProxyTask(AutoProxyWorker):
         await push_dispatch_log(self.script_info, message)
         return True
 
+    def _replay_before_stop(self, *, final: bool = True):
+        return self._replay.before_stop(
+            failed=final
+            and self._replay.started
+            and self.cur_user_log.status != "Success!"
+            and (self.update_failed or not all(self.completed_phases.values()))
+            and not self.stopped_manually
+            and self.script_config.Run.failure_replay_enabled
+        )
+
     async def finish(self):
         """收尾：取证、关游戏或模拟器、写历史与统计、推送结果并给出账号结论。
 
@@ -3745,14 +3109,6 @@ class AutoProxyTask(AutoProxyWorker):
 
         # 更新会话里的节点进度行可能还在队列中，先落盘再判定日志结论。
         await self._drain_writes()
-
-        self.history.begin_user_history_capture(
-            self.script_info,
-            self.cur_user_item,
-            failed=bool(self.cur_user_item.log_record)
-            and not (all(self.completed_phases.values()) and not self.update_failed)
-            and not self.stopped_manually,
-        )
 
         completed = all(self.completed_phases.values()) and not self.update_failed
         await self.maaend_log_monitor.stop()
@@ -3773,9 +3129,11 @@ class AutoProxyTask(AutoProxyWorker):
             )
         # 没有尝试启动游戏或模拟器时，仅结束脚本，保留用户已有的会话。
         try:
-            await self.kill_managed_process(
-                kill_game=self.game_start_attempted and not self.keeps_game_on_finish
-            )
+            async with self._replay_before_stop():
+                await self.kill_managed_process(
+                    kill_game=self.game_start_attempted
+                    and not self.keeps_game_on_finish
+                )
         finally:
             await self._release_cloud_shell_title()
 
@@ -3789,7 +3147,7 @@ class AutoProxyTask(AutoProxyWorker):
         history_records = []
         stage_log_paths = []
         stage_directory = None
-        inventory_notify = self.cur_user_config.Notify.IfSendInventory
+        inventory_notify = self.cur_user_config.notify.if_send_inventory
         if self.push_log_enabled or inventory_notify:
             try:
                 stage_directory = tempfile.TemporaryDirectory(
@@ -3860,6 +3218,17 @@ class AutoProxyTask(AutoProxyWorker):
                 logs="".join(log_item.content),
                 data=data,
             )
+            shot = self._failure_shots.get(log_item.uid)
+            if shot is not None and record.status == "error":
+                record.attachments.append(
+                    HistoryAttachmentInput(
+                        path=shot,
+                        kind="image",
+                        role="failure_screenshot",
+                        display_name="失败截图",
+                        archive_mode="copy",
+                    )
+                )
             history_records.append(record)
             if stage_directory is not None:
                 log_path = Path(stage_directory.name) / f"{index}.log"
@@ -3912,13 +3281,13 @@ class AutoProxyTask(AutoProxyWorker):
         )
 
         success_symbol = "√" if completed else "X"
-        pull_count_notify = self.cur_user_config.Notify.IfSendStatistic and bool(
+        pull_count_notify = self.cur_user_config.notify.if_send_statistic and bool(
             statistics.get("pull_count_statistics")
         )
         report_targets = []
         if history_records and (inventory_notify or pull_count_notify):
             report_targets.append(Notify.global_target())
-            if self.cur_user_config.Notify.Enabled:
+            if self.cur_user_config.notify.enabled:
                 report_targets.append(Notify.user_target(self.cur_user_config))
 
         if inventory_notify and history_records:
@@ -3968,10 +3337,10 @@ class AutoProxyTask(AutoProxyWorker):
         if completed:
             if (
                 self.cur_user_config.Data.ProxyTimes == 0
-                and self.cur_user_config.Info.RemainedDay > 0
+                and self.cur_user_config.info.remained_day > 0
             ):
-                self.cur_user_config.Info.RemainedDay = (
-                    self.cur_user_config.Info.RemainedDay - 1
+                self.cur_user_config.info.remained_day = (
+                    self.cur_user_config.info.remained_day - 1
                 )
                 await self.cur_user_config.commit()
             self.cur_user_config.Data.ProxyTimes = (
@@ -3989,12 +3358,9 @@ class AutoProxyTask(AutoProxyWorker):
             await self.cur_user_item.set_state(status="异常")
 
         if history_records:
-            await self.history.save_user_history(
-                history_records,
-                script=self.script_info,
-                user=self.cur_user_item,
-                log_warning=logger.opt(exception=True).warning,
-            )
+            if not self.stopped_manually:
+                self._replay.attach(history_records)
+            await save_history(history_records)
 
         if completed:
             await Notify.send_notice(

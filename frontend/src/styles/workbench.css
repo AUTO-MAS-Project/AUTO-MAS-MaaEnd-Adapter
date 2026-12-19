@@ -1,0 +1,104 @@
+.workbench, .editor { container-type: inline-size; }
+.layout {
+  display: grid;
+  grid-template-columns: clamp(220px, 20%, 260px) minmax(0, 1fr);
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 12px;
+}
+nav {
+  border-right: 1px solid var(--ant-color-border-secondary);
+  background: var(--ant-color-fill-quaternary);
+  border-radius: 12px 0 0 12px;
+  padding: 16px 14px;
+}
+nav section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+nav section + section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ant-color-border-secondary);
+}
+nav h3 {
+  margin: 0 0 6px;
+  padding-inline: 14px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ant-color-text-tertiary);
+}
+nav button, header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+nav button {
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: 8px;
+  padding: 10px 14px;
+  background: transparent;
+  color: var(--ant-color-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  text-align: start;
+  overflow-wrap: anywhere;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+nav button:hover { background: var(--ant-color-fill-tertiary); }
+nav button[aria-pressed=true] {
+  border-left-color: var(--ant-color-primary);
+  color: var(--ant-color-primary);
+  background: var(--ant-color-primary-bg-hover, var(--ant-color-primary-bg));
+  font-weight: 600;
+}
+.nav-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+small {
+  font-size: 13px;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.editor { padding: 20px 24px; min-width: 0; }
+/* 仅网格内的任务开关需要宿主的等高样式。 */
+.editor > :deep(.switch-tile) {
+  width: 100%;
+  max-width: 600px;
+  box-sizing: border-box;
+  height: auto;
+  flex: 0 0 auto;
+}
+.editor > :deep(.ant-form-item) { margin-bottom: 0; }
+.editor > :deep(:is(.fields, .ant-row) .ant-form-item) { margin-bottom: 12px; }
+header { width: 100%; flex-wrap: wrap; }
+header > :last-child { margin-inline-start: auto; }
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+  gap: 12px;
+}
+.check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+}
+.check-grid > * { margin-inline-start: 0; }
+@container (max-width: 660px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  nav {
+    border-right: 0;
+    border-bottom: 1px solid var(--ant-color-border-secondary);
+    border-radius: 12px 12px 0 0;
+  }
+  nav section { display: grid; grid-template-columns: 1fr 1fr; }
+  nav h3 { grid-column: 1 / -1; }
+  nav section + section { margin-top: 10px; padding-top: 8px; }
+  .editor { padding: 16px; }
+}

@@ -21,14 +21,18 @@ def test_legacy_entries_are_moved():
         "auto_proxy.py",
         "config_session.py",
         "expander.py",
-        "manual_update.py",
+        "config/binding.py",
         "notifications.py",
-        "tools/endfield_launcher.py",
+        "tools/account_switch.py",
     }
     for name in moved:
         assert (PACKAGE / name).is_file(), name
     for legacy in (
         "AutoProxy.py",
+        "manual_update.py",
+        "tools/game_launcher.py",
+        "tools/login.py",
+        "tools/endfield_launcher.py",
         "ScriptConfig.py",
         "Update.py",
         "manager.py",

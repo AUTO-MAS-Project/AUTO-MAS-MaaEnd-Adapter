@@ -7,6 +7,7 @@ from email import message_from_bytes
 from email.parser import BytesParser
 from pathlib import Path
 from shutil import copy2, copytree
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
@@ -33,7 +34,7 @@ MODULE = "auto_mas_maaend_adapter"
 SOURCE = Path(__file__).resolve().parents[1]
 PACKAGE = Path(auto_mas_maaend_adapter.__file__).resolve().parent
 PAGES = {"script", "user", "plan"}
-LOCALES = ("zh-CN", "en-US", "ja-JP")
+LOCALES = ("zh-CN", "zh-TW", "en-US", "ja-JP", "de-DE", "sv-SE")
 
 
 def frontend_mount():
@@ -97,7 +98,19 @@ async def test_built_panels_served_for_native_mount(monkeypatch, tmp_path):
             assert css_resp.headers["Content-Type"].startswith("text/css")
             assert css_resp.headers["X-Content-Type-Options"] == "nosniff"
 
-    for filename in ("zh_CN.json", "en.json", "ja.json"):
+    catalogs = [
+        json.loads((PACKAGE / "i18n" / f"{locale}.json").read_text(encoding="utf-8"))
+        for locale in LOCALES
+    ]
+    assert all(catalog.keys() == catalogs[0].keys() for catalog in catalogs[1:])
+    for filename in (
+        "zh_CN.json",
+        "zh_TW.json",
+        "en.json",
+        "ja.json",
+        "de_DE.json",
+        "sv_SE.json",
+    ):
         (tmp_path / filename).write_text('{"core.test": "host"}', encoding="utf-8")
     manager = I18nManager(tmp_path)
     manager.set_package_roots({NAME: PACKAGE})
@@ -156,9 +169,10 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     user_ui = config_editor_context(user)
     assert user_ui.blocks is None
     assert user_ui.frontendSurfaces == {"user": user_mount}
-    assert any(
-        hint["field"] == "edit_native" and hint["editable"]
-        for hint in user._get_ui_hints()["action"]
+    assert "ScriptConfig" in user.info.supported_modes
+    assert all(
+        hint["field"] != "edit_native"
+        for hint in user._get_ui_hints().get("action", [])
     )
     assert [(pool.key, pool.kind) for pool in user_ui.backupTargets] == [
         ("mas", "user"),
@@ -171,14 +185,14 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
         hint["field"] == "Key" and hint["editable"]
         for hint in plan._get_ui_hints()["ALL"]
     )
-    resource_before = user.Info.Resource
+    resource_before = user.info.server
     script.Game.ControllerType = "CloudWeb"
     await script.commit()
-    assert not any(hint["field"] == "Resource" for hint in user._get_ui_hints()["Info"])
+    assert not any(hint["field"] == "server" for hint in user._get_ui_hints()["info"])
     script.Game.ControllerType = "Win32-Front"
     await script.commit()
-    assert any(hint["field"] == "Resource" for hint in user._get_ui_hints()["Info"])
-    assert user.Info.Resource == resource_before
+    assert any(hint["field"] == "server" for hint in user._get_ui_hints()["info"])
+    assert user.info.server == resource_before
 
     prefix = f"/api/plugin/{NAME}"
     async with AsyncClient(
@@ -192,21 +206,26 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
         response = await client.get(
             f"{prefix}/editor/script/{script_id}", headers=headers
         )
-        assert response.json() == {"path": None, "executable": None, "launcher": None}
+        assert response.json() == {"path": None}
         assert (
             await client.get(
                 f"{prefix}/editor/script/{script_id}/update", headers=headers
             )
-        ).json() is None
+        ).status_code in (404, 405)
         user_url = f"{prefix}/editor/user/{script_id}/{user_id}"
         assert (await client.get(user_url, headers=headers)).status_code == 403
         headers["X-Plugin-Ui-Page"] = "user"
-        assert (await client.get(user_url, headers=headers)).json()[
-            "quickConfig"
-        ] is True
+        context = (await client.get(user_url, headers=headers)).json()
+        assert context["quickConfig"] is True
+        # 账号还未关联计划，草稿中选中它也应能立即预览当天任务。
+        assert user.info.sanity_mode == "Fixed"
+        assert user.info.auto_essence_mode == "Fixed"
+        assert context["plans"][str(plan_id)]["key"] == plan.get_current_key()
         headers["X-Plugin-Ui-Page"] = "plan"
         plan_url = f"{prefix}/editor/plan/{plan_id}"
-        assert (await client.get(plan_url, headers=headers)).json()["mode"] == "ALL"
+        plan_context = (await client.get(plan_url, headers=headers)).json()
+        assert plan_context["mode"] == plan_context["currentSlot"] == "ALL"
+        assert plan_context["inventoryDefaults"] == context["inventoryDefaults"]
         assert (await client.get(f"{plan_url}/options", headers=headers)).json()[
             "crisisDrills"
         ] == []
@@ -237,6 +256,49 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
     assert f"{prefix}/maaend/options" in api_paths
     assert not any(path.startswith("/api/scripts/maaend") for path in api_paths)
     await adapter.on_disable()
+
+
+async def test_plan_options_merge_routes_and_inventory(monkeypatch, tmp_path):
+    from auto_mas_maaend_adapter import panel_api
+
+    scripts = {}
+    for name in ("a", "b"):
+        scripts[name] = Mock(
+            spec=panel_api.MaaEndConfig, Info=Mock(Path=tmp_path / name)
+        )
+    monkeypatch.setattr(panel_api.Config, "ScriptConfig", scripts)
+
+    def options(path):
+        items = [{"value": key, "label": key} for key in ("shared", path.name)]
+        return {
+            "crisisDrills": [],
+            "essenceLocations": [],
+            "essenceMenus": [],
+            "essenceTargetWeaponGroups": [],
+            "autoCollectGroups": [
+                {
+                    "value": "routes",
+                    "label": "routes",
+                    "region": "",
+                    "regionLabel": "",
+                    "configKey": "AutoCollectRoutes",
+                    "options": items,
+                    "defaultCases": ["shared", path.name],
+                }
+            ],
+            "inventory": {
+                "description": "targets",
+                "inputs": items,
+                "claimModes": items,
+            },
+        }
+
+    monkeypatch.setattr(panel_api, "get_loaded_maaend_options", options)
+    result = await panel_api.plan_options(panel_api.MaaEndPlanConfig())
+    (group,) = result.autoCollectGroups
+    assert group.defaultCases == ["shared", "a", "b"]
+    for items in (group.options, result.inventory.inputs, result.inventory.claimModes):
+        assert [item.value for item in items] == group.defaultCases
 
 
 def _check_market_metadata(archive):

@@ -67,18 +67,22 @@ def test_decl_declares_restore_pools():
 def test_api_routes_use_plugin_namespace():
     paths = {route.path for route in Plugin().api_router.routes}
     assert "/api/plugin/maaend_adapter/maaend/options" in paths
-    assert "/api/plugin/maaend_adapter/maaend/launcher-path" in paths
+    assert "/api/plugin/maaend_adapter/maaend/launcher-path" not in paths
     assert "/api/plugin/maaend_adapter/maaend/log-bundle" in paths
     assert not any("/backup/" in path for path in paths)
 
 
 def test_maaend_options_keep_the_original_mcp_tool():
-    from app.core.mcp import included_operations
     from fastapi import FastAPI
 
     app = FastAPI()
     app.include_router(Plugin.api_router)
-    tools = set(included_operations(app))
+    tools = {
+        op["operationId"]
+        for path in app.openapi()["paths"].values()
+        for op in path.values()
+        if isinstance(op, dict) and op.get("x-auto-mas-mcp") is True
+    }
     tool_id = "get_maaend_options_api_scripts_maaend_options_post"
     assert {name for name in tools if "maaend" in name} == {tool_id}
     operation = app.openapi()["paths"]["/api/plugin/maaend_adapter/maaend/options"][

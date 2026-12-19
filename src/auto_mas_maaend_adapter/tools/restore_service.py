@@ -70,7 +70,7 @@ def _user_guard(ctx: _utils_config_restore.RestoreContext) -> None:
 
 
 async def _set_base(ctx: _utils_config_restore.RestoreContext, base: str) -> None:
-    """跨来源恢复确认后把 ``Info.Base`` 写回备份时点（tri_state 必须）。
+    """跨来源恢复确认后把 ``info.mode`` 写回备份时点（tri_state 必须）。
 
     基座校验到备份 Base ≠ 当前 Base 时回调；写回后 restore 按当前 Base
     解析 owner，恢复目标自然就是备份 Base 的目录（跨来源恢复 = 目录
@@ -78,7 +78,7 @@ async def _set_base(ctx: _utils_config_restore.RestoreContext, base: str) -> Non
     """
 
     user = ctx.script_config.users[uuid.UUID(ctx.user_id)]
-    await user.update(type(user).model_validate({"Info": {"Base": base}}))
+    await user.update(type(user).model_validate({"info": {"mode": base}}))
 
 
 async def _current_base(ctx: _utils_config_restore.RestoreContext) -> str | None:
@@ -89,7 +89,7 @@ async def _current_base(ctx: _utils_config_restore.RestoreContext) -> str | None
     """
 
     try:
-        raw = ctx.script_config.users[uuid.UUID(ctx.user_id)].Info.Base
+        raw = ctx.script_config.users[uuid.UUID(ctx.user_id)].info.mode
     except (ValueError, KeyError, TypeError):
         return None
     return maaend_config_base(raw)
@@ -106,7 +106,7 @@ def _mas_owner(ctx: _utils_config_restore.RestoreContext) -> str | None:
 
     try:
         uid = uuid.UUID(ctx.user_id)
-        base = maaend_config_base(ctx.script_config.users[uid].Info.Base)
+        base = maaend_config_base(ctx.script_config.users[uid].info.mode)
     except (ValueError, KeyError, TypeError):
         return None
     if base == BASE_NATIVE:
@@ -247,7 +247,7 @@ async def _restore_mas(ctx: _utils_config_restore.RestoreContext, ts: str) -> No
         ts,
         _mas_dir_for_owner(ctx, owner),
         overlay=read_overlay_values(user),
-        base=str(user.Info.Base or "").strip() or None,
+        base=str(user.info.mode or "").strip() or None,
     )
     if restored_overlay:
         # 覆盖层字段回填（对齐 ok-ww 模式）：文件回滚的同时把页面快速

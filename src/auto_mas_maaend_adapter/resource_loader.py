@@ -577,8 +577,18 @@ class MaaEndResourceLoader:
         supplied = json.loads(limits)
         inputs = self._task_options["ProtocolSpace"]["SupplyPlanLimits"]["inputs"]
         names = {item["name"] for item in inputs}
-        if not isinstance(supplied, dict) or set(supplied) - names:
-            raise ValueError("IMS 库存目标包含当前 MaaEnd 不支持的材料，请重新配置")
+        if not isinstance(supplied, dict):
+            raise ValueError("IMS 库存目标格式错误，请重新配置")
+        unknown = set(supplied) - names
+        unknown_active = {name for name in unknown if supplied[name] != "0"}
+        if ignored := unknown - unknown_active:
+            logger.warning(
+                f"当前 MaaEnd 不支持以下材料，已忽略零值目标：{'、'.join(sorted(ignored))}"
+            )
+        if unknown_active:
+            raise ValueError(
+                f"IMS 库存目标包含当前 MaaEnd 不支持的材料（{'、'.join(sorted(unknown_active))}），请更新 MaaEnd 或重新配置"
+            )
         values = {}
         for item in inputs:
             value = supplied.get(
@@ -638,17 +648,6 @@ class MaaEndResourceLoader:
                     or [item["name"] for item in self._interface["controller"]]
                 )
         return []
-
-    def resolve_launch_mode(self, launch_mode: str, controller_name: str) -> str:
-        """按公开启动能力解析旧 Client 配置，显式选择保持不变。"""
-
-        if launch_mode != "Client":
-            return launch_mode
-        return (
-            "MaaEnd"
-            if controller_name in self.pretask_controllers("LaunchGamePC")
-            else "MAS"
-        )
 
     def has_task_option(self, task_name: str, option_name: str) -> bool:
         """判断当前 MaaEnd 资源是否声明了某个任务选项。"""

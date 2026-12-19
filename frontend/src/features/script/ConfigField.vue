@@ -14,6 +14,7 @@ const props = defineProps<{
   min?: number
   max?: number
   step?: number
+  live?: boolean
   nullable?: boolean
   disabled?: boolean
   compact?: boolean
@@ -62,12 +63,18 @@ function commitText() {
   emit('change', next)
 }
 
-function commitNumber() {
-  if (numberDraft.value === null || Number.isNaN(numberDraft.value)) return
-  if (props.min !== undefined && numberDraft.value < props.min) return
-  if (props.max !== undefined && numberDraft.value > props.max) return
-  if (numberDraft.value === toNumber(props.value)) return
-  emit('change', numberDraft.value)
+const invalidNumber = computed(() => {
+  const value = numberDraft.value
+  return value === null || !Number.isFinite(value) ||
+    (props.min !== undefined && value < props.min) ||
+    (props.max !== undefined && value > props.max)
+})
+defineExpose({ invalidNumber, flushNumber })
+
+function flushNumber(): boolean {
+  if (invalidNumber.value) return false
+  if (numberDraft.value !== toNumber(props.value)) emit('change', numberDraft.value)
+  return true
 }
 
 function commitPassword() {
@@ -127,7 +134,6 @@ function handleMultiSelect(next: unknown) {
     <a-select
       v-if="groups"
       mode="multiple"
-      size="large"
       :value="multiValue"
       :placeholder="placeholder"
       :disabled="disabled"
@@ -151,7 +157,6 @@ function handleMultiSelect(next: unknown) {
 
     <a-select
       v-else-if="options"
-      size="large"
       :value="selectValue"
       :placeholder="placeholder"
       :disabled="disabled"
@@ -169,21 +174,21 @@ function handleMultiSelect(next: unknown) {
     <a-input-number
       v-else-if="type === 'number'"
       v-model:value="numberDraft"
-      size="large"
-      :min="min"
-      :max="max"
+      :min="live ? undefined : min"
+      :max="live ? undefined : max"
+      :status="live && invalidNumber ? 'error' : undefined"
+      :aria-invalid="live && invalidNumber"
       :step="step"
       :placeholder="placeholder"
       :disabled="disabled"
       style="width: 100%"
-      @blur="commitNumber"
-      @press-enter="commitNumber"
+      @blur="flushNumber"
+      @press-enter="flushNumber"
     />
 
     <a-input-password
       v-else-if="type === 'password'"
       v-model:value="passwordDraft"
-      size="large"
       :placeholder="placeholder"
       :disabled="disabled"
       @blur="commitPassword"
@@ -193,7 +198,6 @@ function handleMultiSelect(next: unknown) {
     <a-input
       v-else
       v-model:value="textDraft"
-      size="large"
       :placeholder="placeholder"
       :disabled="disabled"
       allow-clear

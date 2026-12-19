@@ -90,7 +90,7 @@ async def test_old_plan_routes_each_native_task_and_unbinds_on_delete(
     )
     await users.commit()
     user = users[uid]
-    assert str(user.Info.AutoEssenceMode) == str(plan_id)
+    assert str(user.info.auto_essence_mode) == str(plan_id)
     assert (
         user.get_effective_essence_task_key()["AutoEssenceSpecifiedLocation"]
         == "test_location"
@@ -105,5 +105,5 @@ async def test_old_plan_routes_each_native_task_and_unbinds_on_delete(
     )
     plans.remove(plan_id)
     await plans.commit()
-    assert user.Info.SanityMode == "Fixed"
-    assert user.Info.AutoEssenceMode == "Fixed"
+    assert user.info.sanity_mode == "Fixed"
+    assert user.info.auto_essence_mode == "Fixed"
