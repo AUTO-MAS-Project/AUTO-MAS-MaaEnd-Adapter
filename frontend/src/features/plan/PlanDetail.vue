@@ -14,13 +14,14 @@ const props = defineProps<PlanProps & {
   panel: PluginPanelContext
   row: PlanRow
   defaults: Record<string, string>
+  remembered: Map<string, string>
 }>()
 const emit = defineEmits<PlanEvents>()
 const active = ref('ProtocolSpace')
 const data = computed(() => props.row.overrides)
 const rewardDraft = ref<number | null>()
 const invalidReward = computed(() => rewardDraft.value !== undefined)
-watch([() => props.row.slot, active, () => data.value.SeizeDeliveryJobsReward, props.panel.configRevision], () => {
+watch([() => props.row.slot, () => data.value.SeizeDeliveryJobsReward, props.panel.configRevision], () => {
   rewardDraft.value = undefined
 })
 function updateReward(value: number | null) {
@@ -35,6 +36,25 @@ const stopRewardGuard = props.panel.registerBeforeLeave?.(
   () => !invalidReward.value, { checkpoint: true }
 )
 onScopeDispose(() => stopRewardGuard?.())
+
+const inventoryField = ref<InstanceType<typeof InventoryFields>>()
+const editor = ref<HTMLElement>()
+function hasInvalidInput() {
+  if (!invalidReward.value && !inventoryField.value?.hasInvalid) return false
+  editor.value?.querySelector<HTMLInputElement>('input[aria-invalid="true"], .ant-input-number-status-error input')?.focus()
+  return true
+}
+function switchTab(key: string) {
+  if (!hasInvalidInput()) active.value = key
+}
+function navigate(slot: string) {
+  if (!hasInvalidInput()) emit('open', slot)
+}
+function clearOverrides() {
+  rewardDraft.value = undefined
+  emit('override', props.row.slot, null)
+}
+
 const sanity = ['ProtocolSpace', 'AutoEssence']
 const navigation = [
   { title: 'sanityGroup', items: sanity },
@@ -102,18 +122,18 @@ function toggleDaily(name: string, checked: boolean) {
   <a-form layout="vertical" :colon="false" class="maaend-section-stack detail-page">
     <header class="detail-header">
       <div class="detail-nav">
-        <a-button @click="emit('open', '')">
+        <a-button @click="navigate('')">
           <template #icon><ArrowLeftOutlined /></template>{{ t('planBack') }}
         </a-button>
         <span class="detail-divider" aria-hidden="true" />
         <strong>{{ t('planDetail') }}</strong>
         <a-select v-if="rows.length > 1" :value="row.slot" style="min-width: 120px"
           :options="rows.map(({ slot, label }) => ({ value: slot, label }))"
-          @change="(slot: string) => emit('open', slot)" />
+          @change="navigate" />
         <span v-else>{{ row.label }}</span>
         <a-tag v-if="row.slot === currentSlot" color="blue" style="margin-inline-end: 0">{{ t('planActive') }}</a-tag>
       </div>
-      <a-button type="text" danger :disabled="disabled || !row.count" @click="emit('override', row.slot, null)">
+      <a-button type="text" danger :disabled="disabled || !row.count" @click="clearOverrides">
         <template #icon><UndoOutlined /></template>{{ t('planClear') }}
       </a-button>
     </header>
@@ -124,12 +144,12 @@ function toggleDaily(name: string, checked: boolean) {
           <section v-for="section in navigation" :key="section.title">
             <h3 class="maaend-sub-title">{{ t(section.title) }}</h3>
             <button v-for="key in section.items" :key="key" type="button"
-              :aria-pressed="active === key" @click="active = key">
+              :aria-pressed="active === key" @click="switchTab(key)">
               {{ t(key) }}<small v-if="count(key)">{{ count(key) }}</small>
             </button>
           </section>
         </nav>
-        <div :key="row.slot + active" class="editor maaend-section-stack">
+        <div ref="editor" :key="row.slot + active" class="editor maaend-section-stack">
           <header v-if="active !== 'dailyLimits'">
             <strong>{{ t(active) }}</strong>
             <a-space v-if="group" wrap>
@@ -180,6 +200,7 @@ function toggleDaily(name: string, checked: boolean) {
             <OverrideField :title="t('planMaterials')" :overridden="data.SupplyPlanLimits != null"
               :disabled="disabled" :t="t" @toggle="save('SupplyPlanLimits', $event ? '{}' : null)">
               <InventoryFields v-if="resources?.inventory" :panel="panel" :limits="String(data.SupplyPlanLimits)"
+                ref="inventoryField" :remembered="remembered"
                 :inventory="resources.inventory" :defaults="defaults" :disabled="disabled" @change="save" />
               <p v-else class="maaend-hint">{{ t('inventoryUnavailable') }}</p>
             </OverrideField>
@@ -201,6 +222,7 @@ function toggleDaily(name: string, checked: boolean) {
               :disabled="disabled" :t="t" @toggle="save('SeizeDeliveryJobsReward', $event ? 15.9 : null)">
               <a-input-number class="override-input" :aria-label="t('SeizeDeliveryJobsReward')"
                 :value="invalidReward ? rewardDraft : data.SeizeDeliveryJobsReward"
+                :aria-invalid="invalidReward"
                 :status="invalidReward ? 'error' : undefined" :step="0.1" :disabled="disabled"
                 @update:value="updateReward" />
             </OverrideField>

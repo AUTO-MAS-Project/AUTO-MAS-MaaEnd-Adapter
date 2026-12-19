@@ -60,6 +60,17 @@ watch(panel.configRevision, () => {
 })
 
 const day = ref('')
+const rememberedBySlot = new Map<string, Map<string, string>>()
+watch([panel.configRevision, () => panel.target.planId], () => rememberedBySlot.clear())
+function rememberedFor(slot: string) {
+  let remembered = rememberedBySlot.get(slot)
+  if (!remembered) {
+    remembered = new Map<string, string>()
+    rememberedBySlot.set(slot, remembered)
+  }
+  return remembered
+}
+
 watch(() => panel.target.day, target => {
   day.value = target && /^\d+$/.test(target) ? 'Day' + Number(target) : target ?? ''
 }, { immediate: true })
@@ -113,6 +124,7 @@ function override(slot: string, patch: Fields | null) {
       </template>
     </a-alert>
     <PlanDetail v-if="selected" v-bind="common" :panel="panel" :row="selected"
+      :remembered="rememberedFor(selected.slot)"
       :defaults="context?.inventoryDefaults ?? {}"
       @open="day = $event" @edit-key="editKey" @override="override" />
     <SectionCard v-else variant="plain" :title="t('planOverview')">

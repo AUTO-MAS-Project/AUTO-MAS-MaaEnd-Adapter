@@ -18,6 +18,7 @@ const props = defineProps<{
   defaults: Record<string, string>
   disabled: boolean
   limits?: string
+  remembered?: Map<string, string>
 }>()
 const emit = defineEmits<{ change: [field: string, value: ConfigValue] }>()
 const t = (key: string, params?: Record<string, string | number>) => translate(props.panel, key, params)
@@ -34,10 +35,13 @@ const unknown = computed(() =>
   )
 )
 const drafts = reactive<Partial<Record<string, string | null>>>({})
-const remembered = new Map<string, string>()
+const hasInvalid = computed(() => Object.keys(drafts).some(invalidDraft))
+defineExpose({ hasInvalid })
+const localRemembered = new Map<string, string>()
+const rememberedMap = computed(() => props.remembered ?? localRemembered)
 watch(() => props.panel.configRevision.value, () => {
   for (const key of Object.keys(drafts)) delete drafts[key]
-  remembered.clear()
+  rememberedMap.value.clear()
 })
 const search = ref('')
 const plannedOnly = ref(false)
@@ -100,7 +104,7 @@ function flushTargets(keys: string[]) {
     const next = drafts[key] ?? '0'
     const previous = targets.value?.[key] ?? '0'
     const nonzero = next === '0' ? previous : next
-    if (isInventoryTargetActive(nonzero)) remembered.set(key, nonzero)
+    if (isInventoryTargetActive(nonzero)) rememberedMap.value.set(key, nonzero)
     delete drafts[key]
     if (next === previous) continue
     merged[key] = next
@@ -118,7 +122,7 @@ onScopeDispose(() => stopGuard?.())
 function toggleTarget(key: string, enabled: boolean) {
   if (props.disabled || targets.value === null) return
   const fallback = props.defaults[key]
-  const restored = remembered.get(key) ?? (isInventoryTargetActive(fallback) ? fallback : '1')
+  const restored = rememberedMap.value.get(key) ?? (isInventoryTargetActive(fallback) ? fallback : '1')
   setTarget(key, enabled ? restored : '0')
 }
 

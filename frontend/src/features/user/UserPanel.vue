@@ -73,6 +73,20 @@ function openPlan(planId: string) {
 
 const task = computed(() => config.value.Task ?? {})
 const rewardField = ref<InstanceType<typeof ConfigField>>()
+const sanitySection = ref<InstanceType<typeof MaaEndSanitySection>>()
+const editor = ref<HTMLElement>()
+const inventoryRemembered = new Map<string, string>()
+watch([panel.configRevision, () => panel.target.userId], () => inventoryRemembered.clear())
+
+function switchGroup(key: string) {
+  if (key === selectedGroupKey.value) return
+  if (rewardField.value?.invalidNumber || sanitySection.value?.hasInvalid) {
+    editor.value?.querySelector<HTMLInputElement>('input[aria-invalid="true"], .ant-input-number-status-error input')?.focus()
+    return
+  }
+  selectedGroupKey.value = key
+}
+
 const stopRewardGuard = panel.registerBeforeLeave?.(
   () => !rewardField.value?.invalidNumber, { checkpoint: true }
 )
@@ -375,7 +389,7 @@ function saveProtocol(field: string, next: ConfigValue) {
               <section v-for="group in navigation" :key="group.title">
                 <h3 class="maaend-sub-title">{{ t(group.title) }}</h3>
                 <button v-for="key in group.items" :key="key" type="button"
-                  :aria-pressed="active === key" @click="selectedGroupKey = key">
+                  :aria-pressed="active === key" @click="switchGroup(key)">
                   {{ t(key) }}
                   <span class="nav-meta">
                     <a-badge v-if="isTabDirty(key)" status="warning" :title="t('unsavedChanges')" />
@@ -384,9 +398,11 @@ function saveProtocol(field: string, next: ConfigValue) {
                 </button>
               </section>
             </nav>
-            <div class="editor maaend-section-stack">
+            <div ref="editor" class="editor maaend-section-stack">
               <MaaEndSanitySection
                 v-if="context && sanityTasks.includes(active)"
+                ref="sanitySection"
+                :remembered="inventoryRemembered"
                 :key="active"
                 :protocol="active === 'ProtocolSpace'"
                 :panel="panel"

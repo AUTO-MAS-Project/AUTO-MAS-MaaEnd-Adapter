@@ -181,6 +181,7 @@ function handleMultiSelect(next: unknown) {
       :min="live ? undefined : min"
       :max="live ? undefined : max"
       :status="live && invalidNumber ? 'error' : undefined"
+      :aria-invalid="live && invalidNumber"
       @update:value="updateNumber"
       :step="step"
       :placeholder="placeholder"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { CalendarOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import { SwitchTile } from '@auto-mas/ui'
 import InventoryFields from './InventoryFields.vue'
@@ -11,6 +11,7 @@ import type { UserContext } from '../../shared/types'
 
 const props = defineProps<{
   panel: PluginPanelContext
+  remembered?: Map<string, string>
   context: UserContext
   resources?: ResourceOptions
   disabled: boolean
@@ -24,6 +25,9 @@ const emit = defineEmits<{
   saveInfo: [field: ModeField | 'sanity_strategy', value: string]
   reload: []
 }>()
+
+const inventoryField = ref<InstanceType<typeof InventoryFields>>()
+defineExpose({ hasInvalid: computed(() => Boolean(inventoryField.value?.hasInvalid)) })
 
 const task = computed(() => props.panel.values.value.Task ?? {})
 const info = computed(() => props.panel.values.value.info ?? {})
@@ -96,6 +100,8 @@ const nativeDisabled = computed(() => props.disabled || props.panel.nativeSessio
 
     <template v-if="protocol && strategy === 'Inventory'">
       <InventoryFields
+        ref="inventoryField"
+        :remembered="remembered"
         v-if="resources?.inventory"
         :panel="panel"
         :inventory="resources.inventory"
