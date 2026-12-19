@@ -98,6 +98,7 @@ def execution_session_check(
 class Plugin(ScriptAdapterPlugin):
     """MaaEnd 专项插件入口。"""
 
+    wants = ("obs.save_replay",)
     script_type_key = "MaaEnd"
     api_router = router
     decl = ScriptTypeDecl(

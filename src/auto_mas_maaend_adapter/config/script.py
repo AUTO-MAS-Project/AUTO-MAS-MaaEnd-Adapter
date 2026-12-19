@@ -25,7 +25,7 @@ from copy import deepcopy
 from pathlib import Path as NativePath
 from typing import Annotated, Any, ClassVar, Literal
 
-from auto_mas_core import GameBinding, ScriptEntry, ui
+from auto_mas_core import GameBinding, Plugin, ScriptEntry, ui
 from auto_mas_core.host.config import (
     ConfigCollection,
     ConfigGroup,
@@ -244,7 +244,19 @@ class MaaEndConfig(ScriptEntry):
             default_factory=lambda: "NoAction", description="任务切换方式"
         )
 
+        failure_replay_enabled: Annotated[bool, ui(span=8)] = Field(
+            default=False, description="OBS 失败回放"
+        )
+
     Run: RunFields = Field(default_factory=RunFields)
+
+    @ui_visibility("Run.failure_replay_enabled")
+    def _failure_replay_visibility(self) -> UiVisibility:
+        return (
+            UiVisibility.SHOW
+            if Plugin.services.get("obs.save_replay") is not None
+            else UiVisibility.HIDE
+        )
 
     class UpdateFields(ConfigGroup):
         TakeoverEnabled: bool = Field(

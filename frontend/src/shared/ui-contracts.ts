@@ -37,6 +37,7 @@ export type RunField =
   | 'AccountSwitchMethod'
   | 'TaskTransitionMethod'
   | 'IfSaveLogBundle'
+  | 'failure_replay_enabled'
   | 'LogBundlePath'
 
 /** 托管 `Update` 分组里界面会写回的字段。 */

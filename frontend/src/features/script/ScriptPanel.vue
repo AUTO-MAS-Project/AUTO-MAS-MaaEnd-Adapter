@@ -178,8 +178,6 @@ const runLimits = computed(() => ({
   daily: readNumber(panel, 'Run', 'ProxyTimesLimit', 0),
   accountSwitch: readText(panel, 'Run', 'AccountSwitchMethod', 'MAAEND'),
   transition: readText(panel, 'Run', 'TaskTransitionMethod', 'NoAction'),
-  logBundle: readBool(panel, 'Run', 'IfSaveLogBundle'),
-  logBundlePath: readText(panel, 'Run', 'LogBundlePath'),
 }))
 
 watch(
@@ -857,8 +855,7 @@ async function retryLoad() {
         :proxy-times-limit="runLimits.daily"
         :account-switch-method="runLimits.accountSwitch"
         :task-transition-method="runLimits.transition"
-        :log-bundle-enabled="runLimits.logBundle"
-        :log-bundle-path="runLimits.logBundlePath"
+        :panel="panel"
         :cloud-web="cloudWeb"
         :disabled="disabled"
         :t="t"

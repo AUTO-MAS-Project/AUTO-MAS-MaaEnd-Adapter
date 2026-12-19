@@ -44,6 +44,7 @@ from auto_mas_core.host.models_emulator import DeviceInfo
 from auto_mas_core.host.models_notification import LocalNotice
 from auto_mas_core.host.models_schema import (
     HistoryAggregationItem,
+    HistoryAttachmentInput,
     HistoryWrite,
     WSTaskNoticeData,
 )
@@ -105,6 +106,7 @@ from maafw_interface.runner.run_plan import (
 from . import notifications as _format_maaend
 from .config import MaaEndUserConfig
 from .config_session import maaend_config_base, maaend_mas_config_dir
+from .history import FailureReplay, save_history
 from .inventory_report import (
     INVENTORY_REPORT_RULE,
     InventoryReport,
@@ -512,7 +514,7 @@ class AutoProxyTask(AutoProxyWorker):
         super().__init__(expander, user, config, device=device)
 
         self.script_config = expander.script_config
-        self.history = expander.history
+        self._replay = FailureReplay()
         # 设备沿用基类的 emulator 属性（借 L3 持有的设备票），这里不覆盖。
         self.emulator_info: DeviceInfo | None = None
         # 失败截图走宿主已有的 MaaFramework 轻量截图能力，不再由 manager 注入。
@@ -520,6 +522,7 @@ class AutoProxyTask(AutoProxyWorker):
         self.capture_win32 = capture_win32
         # 本轮产生的诊断截图（含启动器、分身回传）；收尾报告按此清单取图。
         self.error_screenshot_paths: list[Path] = []
+        self._failure_shots: dict[uuid.UUID, Path] = {}
         # 账号任务前/后脚本的成对标记：前置跑过才收尾后置，且每账号只收尾一次。
         self._user_scripts_started = False
         # 日志停滞判断的自持进度表（新基类不再提供 is_log_stalled）。
@@ -2040,6 +2043,7 @@ class AutoProxyTask(AutoProxyWorker):
                 self.task_dict = None
                 continue
             i += 1
+            self._replay.started = False
             self._attempt_start_ns = time_ns()
             begin_attempt(self, i, phase=self.stage)
             self._attempt_screenshot_paths.clear()
@@ -2186,6 +2190,7 @@ class AutoProxyTask(AutoProxyWorker):
                 stdout=asyncio.subprocess.PIPE,
                 owned=not self._cloud_web,
             )
+            self._replay.started = True
             # 只有进程真的起来了才算一次 MXU 启动；否则 debug/ 里还是上一轮的残留。
             self._mxu_launch_count += 1
             if not self._cloud_web:
@@ -2248,7 +2253,20 @@ class AutoProxyTask(AutoProxyWorker):
                 )
 
                 # 中止相关程序
-                await self.kill_managed_process(kill_game=not self._cloud_web)
+                async with self._replay_before_stop(
+                    final=self._cloud_web_login_required
+                    or (
+                        (i >= run_times_limit or not self.retryable)
+                        and (
+                            self.stage == "Delivery"
+                            or all(
+                                self.completed_phases[name]
+                                for name in mode_order[mode_index + 1 :]
+                            )
+                        )
+                    )
+                ):
+                    await self.kill_managed_process(kill_game=not self._cloud_web)
 
                 # MXU 已退出，这次尝试的现场要赶在更新接管或下一次重试启动 MXU
                 # 之前取证，因为 MXU 一启动就会清空 debug/。
@@ -3685,6 +3703,8 @@ class AutoProxyTask(AutoProxyWorker):
         shot = await self._failure_capture.run(self._capture_failure_shot, once=True)
         if shot is not None:
             self._record_error_screenshot(shot)
+            if (log := getattr(self, "cur_user_log", None)) is not None:
+                self._failure_shots[log.uid] = shot
 
     async def _archive_failure_logs(self, *, label: str) -> bool:
         """在 MXU 退出后、下次启动清日志前归档；重复调用等待同一作业。
@@ -3766,6 +3786,15 @@ class AutoProxyTask(AutoProxyWorker):
         await push_dispatch_log(self.script_info, message)
         return True
 
+    def _replay_before_stop(self, *, final: bool = True):
+        return self._replay.before_stop(
+            failed=final
+            and self._replay.started
+            and not (all(self.completed_phases.values()) and not self.update_failed)
+            and not self.stopped_manually
+            and self.script_config.Run.failure_replay_enabled
+        )
+
     async def finish(self):
         """收尾：取证、关游戏或模拟器、写历史与统计、推送结果并给出账号结论。
 
@@ -3778,14 +3807,6 @@ class AutoProxyTask(AutoProxyWorker):
 
         # 更新会话里的节点进度行可能还在队列中，先落盘再判定日志结论。
         await self._drain_writes()
-
-        self.history.begin_user_history_capture(
-            self.script_info,
-            self.cur_user_item,
-            failed=bool(self.cur_user_item.log_record)
-            and not (all(self.completed_phases.values()) and not self.update_failed)
-            and not self.stopped_manually,
-        )
 
         completed = all(self.completed_phases.values()) and not self.update_failed
         await self.maaend_log_monitor.stop()
@@ -3806,9 +3827,11 @@ class AutoProxyTask(AutoProxyWorker):
             )
         # 没有尝试启动游戏或模拟器时，仅结束脚本，保留用户已有的会话。
         try:
-            await self.kill_managed_process(
-                kill_game=self.game_start_attempted and not self.keeps_game_on_finish
-            )
+            async with self._replay_before_stop():
+                await self.kill_managed_process(
+                    kill_game=self.game_start_attempted
+                    and not self.keeps_game_on_finish
+                )
         finally:
             await self._release_cloud_shell_title()
 
@@ -3893,6 +3916,17 @@ class AutoProxyTask(AutoProxyWorker):
                 logs="".join(log_item.content),
                 data=data,
             )
+            shot = self._failure_shots.get(log_item.uid)
+            if shot is not None and record.status == "error":
+                record.attachments.append(
+                    HistoryAttachmentInput(
+                        path=shot,
+                        kind="image",
+                        role="failure_screenshot",
+                        display_name="失败截图",
+                        archive_mode="copy",
+                    )
+                )
             history_records.append(record)
             if stage_directory is not None:
                 log_path = Path(stage_directory.name) / f"{index}.log"
@@ -4022,12 +4056,9 @@ class AutoProxyTask(AutoProxyWorker):
             await self.cur_user_item.set_state(status="异常")
 
         if history_records:
-            await self.history.save_user_history(
-                history_records,
-                script=self.script_info,
-                user=self.cur_user_item,
-                log_warning=logger.opt(exception=True).warning,
-            )
+            if not self.stopped_manually:
+                self._replay.attach(history_records)
+            await save_history(history_records)
 
         if completed:
             await Notify.send_notice(

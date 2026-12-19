@@ -412,5 +412,7 @@
   "plugins.maaend_adapter.panel.planRestore": "Restore inheritance",
   "plugins.maaend_adapter.panel.planCustom": "Customize for this slot",
   "plugins.maaend_adapter.panel.planRoutes": "Gathering routes",
-  "plugins.maaend_adapter.panel.planInvalidList": "Invalid daily limit list. Restore inheritance and configure it again."
+  "plugins.maaend_adapter.panel.planInvalidList": "Invalid daily limit list. Restore inheritance and configure it again.",
+  "plugins.maaend_adapter.script.config.Run.failure_replay_enabled.label": "OBS Failure Replay",
+  "plugins.maaend_adapter.script.config.Run.failure_replay_enabled.tip": "Save a replay only after the final failure of an account in this configuration. Set up and enable OBS Failure Replay in the toolbox first."
 }

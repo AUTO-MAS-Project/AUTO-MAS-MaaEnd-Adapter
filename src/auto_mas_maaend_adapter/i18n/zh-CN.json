@@ -412,5 +412,7 @@
   "plugins.maaend_adapter.panel.planRestore": "恢复继承",
   "plugins.maaend_adapter.panel.planCustom": "本时段自定义",
   "plugins.maaend_adapter.panel.planRoutes": "采集路线",
-  "plugins.maaend_adapter.panel.planInvalidList": "每日限次列表格式无效，请恢复继承后重新设置。"
+  "plugins.maaend_adapter.panel.planInvalidList": "每日限次列表格式无效，请恢复继承后重新设置。",
+  "plugins.maaend_adapter.script.config.Run.failure_replay_enabled.label": "OBS 失败回放",
+  "plugins.maaend_adapter.script.config.Run.failure_replay_enabled.tip": "仅在本托管的账号最终失败时保存回放。需在工具箱中配置并启用「OBS 失败回放」。"
 }

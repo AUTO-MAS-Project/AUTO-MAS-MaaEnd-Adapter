@@ -412,5 +412,7 @@
   "plugins.maaend_adapter.panel.planRestore": "恢復繼承",
   "plugins.maaend_adapter.panel.planCustom": "本時段自訂",
   "plugins.maaend_adapter.panel.planRoutes": "採集路線",
-  "plugins.maaend_adapter.panel.planInvalidList": "每日限次清單格式無效，請恢復繼承後重新設定。"
+  "plugins.maaend_adapter.panel.planInvalidList": "每日限次清單格式無效，請恢復繼承後重新設定。",
+  "plugins.maaend_adapter.script.config.Run.failure_replay_enabled.label": "OBS 失敗重播",
+  "plugins.maaend_adapter.script.config.Run.failure_replay_enabled.tip": "僅在此託管的帳號最終失敗時儲存重播。請先在工具箱中設定並啟用「OBS 失敗重播」。"
 }

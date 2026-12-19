@@ -412,5 +412,7 @@
   "plugins.maaend_adapter.panel.planRestore": "Wieder übernehmen",
   "plugins.maaend_adapter.panel.planCustom": "Eigene Auswahl",
   "plugins.maaend_adapter.panel.planRoutes": "Sammelrouten",
-  "plugins.maaend_adapter.panel.planInvalidList": "Ungültige Tageslimitliste. Kontoeinstellungen übernehmen und erneut anpassen."
+  "plugins.maaend_adapter.panel.planInvalidList": "Ungültige Tageslimitliste. Kontoeinstellungen übernehmen und erneut anpassen.",
+  "plugins.maaend_adapter.script.config.Run.failure_replay_enabled.label": "OBS-Wiederholung bei Fehlern",
+  "plugins.maaend_adapter.script.config.Run.failure_replay_enabled.tip": "Speichert für diese Konfiguration nur beim endgültigen Fehlschlag eines Kontos ein Replay. Zuerst das OBS-Plugin in der Werkzeugkiste einrichten und aktivieren."
 }
