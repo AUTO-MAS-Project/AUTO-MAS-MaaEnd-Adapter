@@ -12,10 +12,9 @@ from app.execution_session.temporary import query_task_reason
 from app.models.config import PluginRecord
 from app.plugin.calls import CallGate
 from app.utils import process as process_api
-from app.utils.common.process import operations
 
 from auto_mas_maaend_adapter import plugin as maaend_plugin
-from auto_mas_maaend_adapter.tools.update.checks import _release_install_dir
+from auto_mas_maaend_adapter.auto_proxy import _pc_client
 
 
 @pytest.mark.parametrize(
@@ -81,20 +80,25 @@ async def test_script_detail_reads_controller_off_event_loop(
 async def test_update_leaves_other_session_process_and_installation_alone(
     monkeypatch, tmp_path
 ):
-    game = tmp_path / "game" / "Endfield.exe"
-    process = Mock(pid=100)
-    info = {"name": game.name, "exe": str(game)}
-    process.as_dict.side_effect = lambda *, attrs: {attr: info[attr] for attr in attrs}
-    monkeypatch.setattr(operations.psutil, "process_iter", lambda: iter([process]))
-    monkeypatch.setattr(
-        operations, "matches_session", lambda _, session_id: session_id in (None, 1)
-    )
+    from auto_mas_core.host import utils_common_process_operations as proc
+
+    game = tmp_path / "Endfield.exe"
     kill = AsyncMock()
     monkeypatch.setattr(process_api, "kill_process", kill)
-    monkeypatch.setattr(operations, "restricted_session", lambda: 7)
-    assert await _release_install_dir(game) is not None
-    other_installation = tmp_path / "other" / game.name
-    assert await _release_install_dir(other_installation) is None
-    info["exe"] = None
-    assert await _release_install_dir(game) is not None
+    entry = (Mock(pid=100), {"name": "Endfield.exe", "exe": str(game)})
+    monkeypatch.setattr(
+        proc,
+        "iter_scoped_process_info",
+        lambda fields, current_session_only=False: (
+            [] if current_session_only else [entry]
+        ),
+    )
+    with pytest.raises(RuntimeError):
+        _pc_client(game)
+    monkeypatch.setattr(proc, "iter_scoped_process_info", lambda *a, **kw: [entry])
+    with pytest.raises(RuntimeError):
+        _pc_client(tmp_path / "other" / game.name)
+    entry[1]["exe"] = None
+    with pytest.raises(RuntimeError):
+        _pc_client(game)
     kill.assert_not_awaited()

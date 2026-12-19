@@ -2,21 +2,16 @@
 
 import asyncio
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from auto_mas_core import Config, Plugin, TaskMode
-from auto_mas_core.host.core import GameManager, TaskManager
-from auto_mas_core.host.task_client import client_executable_path, client_launcher_path
+from auto_mas_core import Config, Plugin
 from auto_mas_core.host.utils import MAAEND_INVENTORY_TARGET_DEFAULTS, UTC4
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
 
-from .api import MaaEndOptionsOut, MaaEndService
+from .api import MaaEndOptionsOut
 from .config import MaaEndConfig, MaaEndPlanConfig, MaaEndUserConfig
-from .config_service import MaaEndConfigService
-from .resource_loader import CLOUD_WEB_CONTROLLER, get_loaded_maaend_options
+from .resource_loader import get_loaded_maaend_options
 
 PLUGIN_ID = "maaend_adapter"
 router = APIRouter()
@@ -73,34 +68,7 @@ PlanPanel = Annotated[MaaEndPlanConfig, Depends(_plan_panel)]
 
 @router.get("/editor/script/{script_id}")
 async def script_context(script: ScriptPanel):
-    cloud_web = script.Game.ControllerType == CLOUD_WEB_CONTROLLER
-    return {
-        "path": script.Info.Path,
-        "executable": None if cloud_web else client_executable_path(script),
-        "launcher": None if cloud_web else client_launcher_path(script),
-    }
-
-
-class LauncherPatch(BaseModel):
-    path: Path | None
-
-
-@router.put("/editor/script/{script_id}/launcher")
-async def update_launcher(script: ScriptPanel, patch: LauncherPatch):
-    if script.is_locked:
-        raise HTTPException(409, "托管正在运行")
-    if script.Game.ControllerType == CLOUD_WEB_CONTROLLER:
-        raise HTTPException(422, "云终末地网页端使用 MaaEnd 自带的网页外壳")
-    if client_executable_path(script) is None:
-        raise HTTPException(422, "请先绑定终末地客户端")
-    try:
-        MaaEndConfigService.validate_update({"Game": {"LauncherPath": patch.path}})
-        await GameManager.update(
-            script.game.game_id, {"info": {"launch_path": patch.path}}
-        )
-    except (OSError, ValueError) as exc:
-        raise HTTPException(422, str(exc)) from exc
-    return await script_context(script)
+    return {"path": script.Info.Path}
 
 
 @router.get("/editor/user/{script_id}/{user_id}")
@@ -189,49 +157,3 @@ async def plan_options(_plan: PlanPanel) -> MaaEndOptionsOut:
         **{name: list(values.values()) for name, values in groups.items()},
         **{name: list(values.values()) for name, values in choices.items()},
     )
-
-
-@router.post("/editor/script/{script_id}/update")
-async def start_update(script: ScriptPanel, service: MaaEndService):
-    if script.is_locked:
-        raise HTTPException(409, "托管正在运行")
-    try:
-        task_id = await TaskManager.start(
-            TaskMode.SCRIPT_CONFIG,
-            {
-                0: {
-                    "uid": str(script.uid),
-                    "children": {0: {"uid": "default"}},
-                    "params": {"operation": "update_game"},
-                }
-            },
-        )
-    except (ValueError, RuntimeError) as exc:
-        raise HTTPException(409, str(exc)) from exc
-    service.panel_updates[script.uid] = task_id
-    return {"taskId": task_id}
-
-
-@router.get("/editor/script/{script_id}/update")
-async def update_status(script: ScriptPanel, service: MaaEndService):
-    task_id = service.panel_updates.get(script.uid)
-    if task_id is None:
-        return None
-    task = TaskManager.get_task(task_id)
-    if task is None:
-        service.panel_updates.pop(script.uid)
-        return None
-    return {
-        "taskId": task_id,
-        "status": task["info"]["status"],
-        "log": "\n".join(
-            item["current"]["log"] or "" for item in task["scripts"]["data"].values()
-        )[-20000:],
-    }
-
-
-@router.post("/editor/script/{script_id}/update/{task_id}/stop")
-async def stop_update(script: ScriptPanel, task_id: UUID, service: MaaEndService):
-    if task_id == service.panel_updates.get(script.uid):
-        await TaskManager.stop(task_id)
-    return await update_status(script, service)

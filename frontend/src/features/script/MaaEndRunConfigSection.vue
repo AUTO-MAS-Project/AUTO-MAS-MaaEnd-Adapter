@@ -23,16 +23,13 @@ const props = defineProps<{
   runTimeLimit: number
   runTimesLimit: number
   proxyTimesLimit: number
-  accountSwitchMethod: string
   taskTransitionMethod: string
   panel: PluginPanelContext
-  cloudWeb: boolean
   disabled: boolean
   t: (key: string) => string
 }>()
 const emit = defineEmits<{
   save: [key: RunField, value: string | number | boolean]
-  accountSwitch: [value: string]
   toggleLogBundle: [value: boolean]
   pickLogBundlePath: []
 }>()
@@ -54,10 +51,6 @@ watch(
   }
 )
 
-const accountSwitchOptions = computed(() => [
-  { label: props.t('accountSwitchMethodMas'), value: 'MAS' },
-  { label: props.t('accountSwitchMethodMaaend'), value: 'MAAEND' },
-])
 const transitionOptions = computed(() => [
   { label: props.t('restartMaaendOnly'), value: 'NoAction' },
   { label: props.t('restartEndfield'), value: 'ExitGame' },
@@ -115,22 +108,6 @@ const replayHint = computed(() =>
         />
       </a-form-item>
 
-      <a-form-item v-if="!cloudWeb" :help="t('accountSwitch16x9Only')">
-        <template #label>
-          <FieldLabelWithHint
-            :text="t('accountSwitchMethod')"
-            :hint="t('chooseWhetherMasSwitches')"
-            variant="form"
-          />
-        </template>
-        <a-select
-          :value="accountSwitchMethod"
-          :options="accountSwitchOptions"
-          style="width: 100%"
-          :disabled="disabled"
-          @change="(next: string) => emit('accountSwitch', next)"
-        />
-      </a-form-item>
       <a-form-item>
         <template #label>
           <FieldLabelWithHint

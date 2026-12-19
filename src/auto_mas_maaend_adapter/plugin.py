@@ -37,10 +37,6 @@ from auto_mas_core.adapters.script import (
 )
 
 # 分辨率与显示模式读的是终末地 PC 客户端（Unity）写在注册表里的项。
-from auto_mas_core.host.task_maafw_game_resolution import (
-    read_unity_display_type,
-    read_unity_resolution,
-)
 from fastapi import APIRouter
 
 from .api import router as maaend_router
@@ -121,11 +117,7 @@ class Plugin(ScriptAdapterPlugin):
     )
 
     async def pre_enable(self) -> None:
-        """绑定 MaaEnd 用到的关联配置集合，并保管本插件的能力服务。
-
-        分辨率与显示模式读的是终末地 PC 客户端（Unity）的注册表项，能力归 MaaFW；
-        这里经 SDK 门面取用。
-        """
+        """绑定托管和账号使用的配置集合，准备项目选项服务。"""
         # 拆出前后共用同一个类型名：宿主仍内置 MaaEnd 时拒绝启用，避免两套同名类型并存。
         builtin = Config.ScriptConfig.entry_types.get("MaaEndConfig")
         if builtin is not None and builtin.__module__.startswith("app."):
@@ -138,8 +130,6 @@ class Plugin(ScriptAdapterPlugin):
         global _config_service
         _config_service = MaaEndConfigService(
             scripts=Config.ScriptConfig,
-            read_resolution=read_unity_resolution,
-            read_display_type=read_unity_display_type,
         )
         self._config_service = _config_service
 

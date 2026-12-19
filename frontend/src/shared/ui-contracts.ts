@@ -14,19 +14,10 @@ export type InfoField = 'Name' | 'Path'
 /** 托管 `Game` 分组里界面会写回的字段。 */
 export type GameField =
   | 'ControllerType'
-  | 'LaunchMode'
-  | 'Arguments'
   | 'WaitTime'
   | 'CloseOnFinish'
-  | 'IfAutoUpdate'
-  | 'UpdateTimeLimit'
   | 'SetResolution'
   | 'AutoHDR'
-  | 'RestoreAutoHDR'
-  | 'RestoreResolution'
-  | 'RestoreDisplayType'
-  | 'RestoreResolutionWidth'
-  | 'RestoreResolutionHeight'
 
 /** 托管 `Run` 分组里界面会写回的字段。 */
 export type RunField =
@@ -34,7 +25,6 @@ export type RunField =
   | 'RunTimeLimit'
   | 'RunTimesLimit'
   | 'ProxyTimesLimit'
-  | 'AccountSwitchMethod'
   | 'TaskTransitionMethod'
   | 'IfSaveLogBundle'
   | 'failure_replay_enabled'

@@ -206,12 +206,12 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_host):
         response = await client.get(
             f"{prefix}/editor/script/{script_id}", headers=headers
         )
-        assert response.json() == {"path": None, "executable": None, "launcher": None}
+        assert response.json() == {"path": None}
         assert (
             await client.get(
                 f"{prefix}/editor/script/{script_id}/update", headers=headers
             )
-        ).json() is None
+        ).status_code in (404, 405)
         user_url = f"{prefix}/editor/user/{script_id}/{user_id}"
         assert (await client.get(user_url, headers=headers)).status_code == 403
         headers["X-Plugin-Ui-Page"] = "user"

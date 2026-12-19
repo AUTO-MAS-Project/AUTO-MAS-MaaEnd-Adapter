@@ -158,12 +158,10 @@ async def test_maaend_plan_http_supports_both_create_names_and_legacy_consumer(
         assert {"label": "原计划", "value": str(plan_id)} in selected.json()["data"]
 
 
-def test_script_payload_migrates_fullscreen_restore():
-    normalized = MaaEndConfig.normalize_payload(
-        {"Game": {"RestoreResolution": "Fullscreen"}}
-    )
-    assert normalized["Game"]["RestoreDisplayType"] == "Fullscreen"
-    assert normalized["Game"]["RestoreResolution"] == "1920x1080"
+def test_legacy_display_keys_do_not_override_device_expectations():
+    model = MaaEndConfig.GameFields.model_validate({"RestoreResolution": "Fullscreen"})
+    assert not model.SetResolution and model.AutoHDR == "Unchanged"
+    assert "RestoreResolution" not in model.model_dump()
 
 
 def test_user_fields_read_legacy_info():
@@ -277,3 +275,84 @@ async def test_host_migrates_current_execution_session_targets(
     assert script.Run.HardTimeLimit == 30
     assert "ExecutionSession" not in script.model_dump()["Run"]
     assert setting.DesktopSession.Targets == []
+
+
+@pytest.mark.asyncio
+async def test_bound_game_options_and_save_follow_controller(monkeypatch):
+    from uuid import uuid4
+
+    from app.config import ConfigAggregateError
+    from pydantic import BaseModel
+
+    from auto_mas_maaend_adapter.config.binding import GameManager
+
+    class GameInfo(BaseModel):
+        name: str
+        type: str
+        channel: str = "CN"
+
+    class Game(BaseModel):
+        info: GameInfo
+
+    win, launcher, emulator = [uuid4() for _ in range(3)]
+    targets = {
+        win: Game(info=GameInfo(name="win", type="client")),
+        launcher: Game(info=GameInfo(name="hypergryph_launcher", type="client")),
+        emulator: Game(info=GameInfo(name="mumu", type="emulator")),
+    }
+
+    class Games(dict):
+        def get(self, key, default=None):
+            return super().get(UUID(str(key)), default)
+
+    uid, user_id = uuid4(), uuid4()
+    scripts = ConfigCollection.build([MaaEndConfig])
+    await scripts.activate()
+    scripts.add(
+        MaaEndConfig,
+        uid=uid,
+        payload={
+            "Info": {"Name": "测试托管"},
+            "Game": {"ControllerType": "Win32-Front", "SetResolution": True},
+        },
+    )
+    await scripts.commit()
+    script = scripts[uid]
+    script.users.add(MaaEndUserConfig, uid=user_id)
+    await script.users.commit()
+    user = script.users[user_id]
+    assert script.info.name == "测试托管"
+    get_collection = config_manager.get_collection
+    monkeypatch.setattr(
+        config_manager,
+        "get_collection",
+        lambda name: Games(targets) if name == "games" else get_collection(name),
+    )
+    monkeypatch.setattr(GameManager, "game_type_key", lambda game: game.info.name)
+
+    def options(entry):
+        field = next(
+            item for item in entry.ui.hints["game"] if item["field"] == "game_id"
+        )
+        return {item["value"] for item in field["options"]}
+
+    async def select(entry, target):
+        await entry.update(entry.validate_update({"game": {"game_id": str(target)}}))
+
+    assert options(script) == {"-", str(launcher)}
+    assert options(user) == {"-", str(launcher)}
+    for entry in (script, user):
+        with pytest.raises(ConfigAggregateError, match="控制器不匹配"):
+            await select(entry, win)
+        assert entry.game.game_id == "-"
+    await select(script, launcher)
+    assert "@parent" in options(user)
+    await select(user, "@parent")
+    assert user.game.expect is None
+    assert script.game.expect["resolution"]["width"] == 1280
+    await script.update(script.validate_update({"Game": {"ControllerType": "ADB"}}))
+    assert script.game.game_id == launcher
+    assert options(user) == {"-", str(emulator)}
+    await select(script, emulator)
+    assert "@parent" in options(user)
+    assert script.game.expect is None

@@ -67,7 +67,7 @@ def test_decl_declares_restore_pools():
 def test_api_routes_use_plugin_namespace():
     paths = {route.path for route in Plugin().api_router.routes}
     assert "/api/plugin/maaend_adapter/maaend/options" in paths
-    assert "/api/plugin/maaend_adapter/maaend/launcher-path" in paths
+    assert "/api/plugin/maaend_adapter/maaend/launcher-path" not in paths
     assert "/api/plugin/maaend_adapter/maaend/log-bundle" in paths
     assert not any("/backup/" in path for path in paths)
 

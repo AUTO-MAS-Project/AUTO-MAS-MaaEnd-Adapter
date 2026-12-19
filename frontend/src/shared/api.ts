@@ -30,12 +30,3 @@ export function loadOptions(panel: PluginPanelContext) {
     ? editorRequest<ResourceOptions>(panel, 'GET', '/options')
     : request<ResourceOptions>(panel, 'POST', '/maaend/options', { scriptId: panel.target.scriptId })
 }
-
-export function detectLauncher(panel: PluginPanelContext) {
-  if (panel.target.kind === 'plan' || !panel.target.scriptId) {
-    throw new Error('Invalid script target')
-  }
-  return request<{ launcher_path: string }>(
-    panel, 'GET', `/maaend/launcher-path?scriptId=${encodeURIComponent(panel.target.scriptId)}`
-  )
-}

@@ -27,7 +27,6 @@ from typing import Annotated, Any, ClassVar, Literal
 from uuid import UUID
 
 from auto_mas_core import (
-    AccountGameBinding,
     TagItem,
     UiVisibility,
     UserEntry,
@@ -67,6 +66,7 @@ from auto_mas_core.host.utils import constants as _utils_constants
 from pydantic import Field, PrivateAttr, model_validator
 
 from ..resource_loader import CLOUD_WEB_CONTROLLER
+from .binding import AccountTarget
 from .plan import MaaEndPlanConfig
 
 _LEGACY_SANITY_TASK_TYPES = (
@@ -157,15 +157,19 @@ def _tag_remained_days(config: Any) -> dict:
 
 class MaaEndUserConfig(UserEntry):
     game: Annotated[
-        AccountGameBinding, ui(visibility=lambda entry: entry._game_visibility())
-    ] = Field(default_factory=AccountGameBinding)
+        AccountTarget, ui(visibility=lambda entry: entry._game_visibility())
+    ] = Field(default_factory=AccountTarget)
 
     def _game_visibility(self) -> UiVisibility:
         script = self.parent.parent if self.parent is not None else None
-        return (
-            UiVisibility.HIDE
-            if script is not None and script.Game.ControllerType == CLOUD_WEB_CONTROLLER
-            else UiVisibility.SHOW
+        return script._game_visibility() if script else UiVisibility.HIDE
+
+    @virtual_field("game.expect")
+    def _get_game_expect(self):
+        from .binding import expectation
+
+        return expectation(
+            self.parent.parent if self.parent is not None else None, self.game
         )
 
     related_config: ClassVar = {}
@@ -532,7 +536,11 @@ class MaaEndUserConfig(UserEntry):
             for hint in hints.get("info", ()):
                 if hint["field"] == "server":
                     hint.update(component="select", options=options)
-        return hints
+        from .binding import filter_games
+
+        return filter_games(
+            hints, self.parent.parent if self.parent is not None else None
+        )
 
     def get_effective_day_overrides(
         self, now: datetime | None = None
