@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { CalendarOutlined, SettingOutlined } from '@ant-design/icons-vue'
-import { SectionCard } from '@auto-mas/ui'
+import { SwitchTile } from '@auto-mas/ui'
 import InventoryFields from './InventoryFields.vue'
 import SanityField from './SanityField.vue'
 import type { PluginPanelContext } from '@auto-mas/host'
@@ -11,11 +11,12 @@ import type { UserContext } from '../../shared/types'
 
 const props = defineProps<{
   panel: PluginPanelContext
+  remembered?: Map<string, string>
   context: UserContext
   resources?: ResourceOptions
   disabled: boolean
-  canConfigure: (name: string) => boolean
-  t: (key: string) => string
+  protocol: boolean
+  t: (key: string, params?: Record<string, string | number>) => string
 }>()
 type ModeField = 'sanity_mode' | 'auto_essence_mode'
 const emit = defineEmits<{
@@ -25,15 +26,26 @@ const emit = defineEmits<{
   reload: []
 }>()
 
+const inventoryField = ref<InstanceType<typeof InventoryFields>>()
+defineExpose({ hasInvalid: computed(() => Boolean(inventoryField.value?.hasInvalid)) })
+
 const task = computed(() => props.panel.values.value.Task ?? {})
 const info = computed(() => props.panel.values.value.info ?? {})
 const strategy = computed(() => info.value.sanity_strategy ?? props.context.sanityStrategy)
 const sanityMode = computed(() => String(info.value.sanity_mode ?? props.context.sanityMode))
 const essenceMode = computed(() => String(info.value.auto_essence_mode ?? props.context.essenceMode))
-const sanityPlanMode = computed(() => sanityMode.value !== 'Fixed')
-const essencePlanMode = computed(() => !['Fixed', 'Native'].includes(essenceMode.value))
-const sanityPlan = computed(() => props.context.plans[sanityMode.value])
-const essencePlan = computed(() => props.context.plans[essenceMode.value])
+const name = computed(() => props.protocol ? 'ProtocolSpace' : 'AutoEssence')
+const mode = computed(() => props.protocol ? sanityMode.value : essenceMode.value)
+const modeField = computed(() => props.protocol ? 'sanity_mode' : 'auto_essence_mode')
+const plan = computed(() => props.context.plans[mode.value])
+const native = computed(() => props.protocol ? strategy.value === 'Native' : mode.value === 'Native')
+const fields = computed(() => props.protocol
+  ? ['SanityTaskType', 'CurrentTask', 'RewardsSetOption'] as const
+  : ['AutoEssenceMenu', 'CurrentTask'] as const)
+function change(field: string, value: ConfigValue) {
+  if (props.protocol) emit('saveProtocol', field, value)
+  else emit('save', field, value)
+}
 
 const strategyOptions = computed(() => [
   { label: props.t('sanityStrategyInventory'), value: 'Inventory' },
@@ -46,10 +58,14 @@ function modeOptions(field: ModeField) {
     .find(group => group.name === 'info')
     ?.hints.find(item => 'field' in item && item.field === field)
   const options = hint?.options
-  return options?.map(({ value, label }) => ({
-    value: String(value),
-    label: label ?? props.t(String(value)),
-  })) ?? choices(field === 'sanity_mode' ? ['Fixed'] : ['Fixed', 'Native'], props.t)
+  if (!options) return choices(field === 'sanity_mode' ? ['Fixed'] : ['Fixed', 'Native'], props.t)
+  return options.map(({ value, label }) => {
+    const text = label ?? props.t(String(value))
+    return {
+      value: String(value),
+      label: value === 'Fixed' || value === 'Native' ? text : props.t('planOptionLabel', { name: text }),
+    }
+  })
 }
 
 function openPlan(planId: string) {
@@ -61,173 +77,136 @@ const nativeDisabled = computed(() => props.disabled || props.panel.nativeSessio
 </script>
 
 <template>
-  <div class="maaend-section-stack">
-    <SectionCard v-if="canConfigure('ProtocolSpace')" variant="plain" :title="t('ProtocolSpace')">
-      <div class="sanity-task-toggle" :class="{ 'sanity-task-enabled': task.IfProtocolSpace }">
-        <span>{{ t('enableProtocolSpace') }}</span>
-        <a-switch
-          :checked="task.IfProtocolSpace === true"
-          :disabled="disabled"
-          :aria-label="t('enableProtocolSpace')"
-          @change="(next: boolean) => emit('save', 'IfProtocolSpace', next)"
-        />
-      </div>
+  <SwitchTile
+    :title="t(name)"
+    :description="t(protocol ? 'protocolHint' : 'essenceHint')"
+    :checked="task['If' + name] === true"
+    :disabled="disabled"
+    @update:checked="emit('save', 'If' + name, $event)"
+  />
+  <template v-if="task['If' + name]">
+    <a-form-item v-if="protocol" :label="t('sanityStrategy')">
+      <a-radio-group
+        :value="strategy"
+        :disabled="disabled"
+        class="strategy-options"
+        @change="emit('saveInfo', 'sanity_strategy', $event.target.value)"
+      >
+        <a-radio-button v-for="option in strategyOptions" :key="option.value" :value="option.value">
+          {{ option.label }}
+        </a-radio-button>
+      </a-radio-group>
+    </a-form-item>
 
-      <template v-if="task.IfProtocolSpace">
-        <a-form-item :label="t('sanityStrategy')">
-          <a-radio-group
-            :value="strategy"
-            :disabled="disabled"
-            class="strategy-options"
-            @change="emit('saveInfo', 'sanity_strategy', $event.target.value)"
-          >
-            <a-radio-button v-for="option in strategyOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </a-radio-button>
-          </a-radio-group>
-        </a-form-item>
+    <template v-if="protocol && strategy === 'Inventory'">
+      <InventoryFields
+        ref="inventoryField"
+        :remembered="remembered"
+        v-if="resources?.inventory"
+        :panel="panel"
+        :inventory="resources.inventory"
+        :defaults="context.inventoryDefaults"
+        :disabled="disabled"
+        @change="(field, next) => emit('save', field, next)"
+      />
+      <a-alert v-else type="warning" show-icon :message="t('inventoryUnavailable')">
+        <template #action>
+          <a-button :disabled="disabled" @click="emit('reload')">{{ t('refresh') }}</a-button>
+        </template>
+      </a-alert>
+    </template>
 
-        <template v-if="strategy === 'Inventory'">
-          <InventoryFields
-            v-if="resources?.inventory"
-            :panel="panel"
-            :inventory="resources.inventory"
-            :defaults="context.inventoryDefaults"
+    <template v-else>
+      <div v-if="!protocol || strategy === 'MAS'" class="fields">
+        <a-form-item :label="t(protocol ? 'sanityMode' : 'essenceConfigMode')">
+          <a-select
+            :value="mode"
+            :options="modeOptions(modeField)"
             :disabled="disabled"
-            @change="(field, next) => emit('save', field, next)"
+            @change="(next: string) => emit('saveInfo', modeField, next)"
           />
-          <a-alert v-else type="warning" show-icon :message="t('inventoryUnavailable')">
-            <template #action>
-              <a-button :disabled="disabled" @click="emit('reload')">{{ t('refresh') }}</a-button>
-            </template>
-          </a-alert>
+        </a-form-item>
+        <template v-if="mode === 'Fixed'">
+          <SanityField
+            v-for="field in fields"
+            :key="field"
+            :field="field"
+            :value="task"
+            :resources="resources"
+            :mode="protocol ? 'protocol' : 'essence'"
+            :disabled="disabled"
+            :t="t"
+            @change="change"
+          />
         </template>
-
-        <template v-else-if="strategy === 'MAS'">
-          <a-row :gutter="24">
-            <a-col :xs="24" :sm="12">
-              <a-form-item :label="t('sanityMode')">
-                <a-select
-                  :value="sanityMode"
-                  :options="modeOptions('sanity_mode')"
-                  :disabled="disabled"
-                  @change="(next: string) => emit('saveInfo', 'sanity_mode', next)"
-                />
-              </a-form-item>
-            </a-col>
-            <template v-if="!sanityPlanMode || (sanityPlan?.key && sanityPlan.key.SanityTaskType !== 'Essence')">
-              <a-col
-                v-for="field in ['SanityTaskType', 'CurrentTask', 'RewardsSetOption'] as const"
-                :key="field"
-                :xs="24"
-                :sm="12"
-              >
-                <SanityField
-                  :field="field"
-                  :value="sanityPlan?.key ?? task"
-                  :resources="resources"
-                  mode="protocol"
-                  :read-only="sanityPlanMode"
-                  :disabled="disabled"
-                  :t="t"
-                  @change="(key, next) => emit('saveProtocol', key, next)"
-                />
-              </a-col>
-            </template>
-          </a-row>
-          <a-alert v-if="sanityPlan?.key?.SanityTaskType === 'Essence'" type="info" show-icon :message="t('protocolSpaceEssenceDay')" />
-          <a-button v-if="sanityPlanMode" type="link" @click="openPlan(sanityMode)">
-            <template #icon><CalendarOutlined /></template>{{ t('goPlan') }}
-          </a-button>
-        </template>
-
-        <a-space v-else direction="vertical" size="middle" class="native-settings">
-          <a-alert type="info" show-icon :message="t('nativeHint')" />
-          <a-button
-            :disabled="nativeDisabled"
-            :loading="nativeLoading"
-            @click="panel.startNativeSession?.()"
-          >
-            <template #icon><SettingOutlined /></template>{{ t('configureNative') }}
-          </a-button>
-        </a-space>
-      </template>
-    </SectionCard>
-
-    <SectionCard v-if="canConfigure('AutoEssence')" variant="plain" :title="t('AutoEssence')">
-      <template #actions>
-        <a-switch
-          :aria-label="t('AutoEssence')"
-          :checked="task.IfAutoEssence === true"
-          :disabled="disabled"
-          @change="(next: boolean) => emit('save', 'IfAutoEssence', next)"
-        />
-      </template>
-      <template v-if="task.IfAutoEssence">
-        <a-row :gutter="24">
-          <a-col :xs="24" :sm="12">
-            <a-form-item :label="t('essenceConfigMode')">
-              <a-select
-                :value="essenceMode"
-                :options="modeOptions('auto_essence_mode')"
-                :disabled="disabled"
-                @change="(next: string) => emit('saveInfo', 'auto_essence_mode', next)"
-              />
-            </a-form-item>
-          </a-col>
-          <template v-if="essenceMode === 'Fixed' || essencePlan?.key?.SanityTaskType === 'Essence'">
-            <a-col v-for="field in ['AutoEssenceMenu', 'CurrentTask'] as const" :key="field" :xs="24" :sm="12">
-              <SanityField
-                :field="field"
-                :value="essencePlan?.key ?? task"
-                :resources="resources"
-                mode="essence"
-                :read-only="essencePlanMode"
-                :disabled="disabled"
-                :t="t"
-                @change="(key, next) => emit('save', key, next)"
-              />
-            </a-col>
-          </template>
-        </a-row>
-
-        <a-button
-          v-if="essenceMode === 'Native'"
-          :disabled="nativeDisabled"
-          :loading="nativeLoading"
-          @click="panel.startNativeSession?.()"
-        >
+      </div>
+      <div v-if="native" class="line">
+        <span class="maaend-hint">{{ t('nativeHint') }}</span>
+        <a-button :disabled="nativeDisabled" :loading="nativeLoading" @click="panel.startNativeSession?.()">
           <template #icon><SettingOutlined /></template>{{ t('configureNative') }}
         </a-button>
-        <a-alert
-          v-else-if="essencePlan?.key && essencePlan.key.SanityTaskType !== 'Essence'"
-          type="info"
-          show-icon
-          :message="t('noEssenceToday')"
-        />
-        <a-button v-if="essencePlanMode" type="link" @click="openPlan(essenceMode)">
-          <template #icon><CalendarOutlined /></template>{{ t('goPlan') }}
-        </a-button>
+      </div>
+      <template v-else-if="mode !== 'Fixed'">
+        <a-alert v-if="!plan?.key" type="warning" show-icon :message="t('missingPlan')" />
+        <section v-else class="summary">
+          <div class="summary-main">
+            <strong>{{ t('activePlan') }} · {{ plan.name }}</strong>
+            <p v-if="protocol === (plan.key.SanityTaskType === 'Essence')" class="maaend-hint">
+              {{ t(protocol ? 'protocolSpaceEssenceDay' : 'noEssenceToday') }}
+            </p>
+            <div v-else class="details">
+              <SanityField v-for="field in fields" :key="field" :field="field" read-only
+                :value="plan.key" :resources="resources" :mode="protocol ? 'protocol' : 'essence'" :t="t" />
+            </div>
+          </div>
+          <a-button type="primary" ghost class="view-plan" @click="openPlan(mode)">
+            <template #icon><CalendarOutlined /></template>{{ t('goPlan') }}
+          </a-button>
+        </section>
       </template>
-    </SectionCard>
-  </div>
+    </template>
+  </template>
 </template>
 
 <style scoped>
-.sanity-task-toggle {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-}
-.sanity-task-enabled {
-  margin-bottom: 16px;
-}
-.strategy-options {
+.strategy-options, .line, .details {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
 }
-.native-settings {
+.line { justify-content: space-between; gap: 8px; }
+.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
   width: 100%;
+  max-width: 760px;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 10px;
+  background: var(--ant-color-fill-quaternary);
+}
+.summary-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.view-plan { flex-shrink: 0; }
+.details { gap: 8px; }
+.details > :deep(span) {
+  max-width: 100%;
+  padding: 2px 10px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 10px;
+  background: var(--ant-color-bg-container);
+  color: var(--ant-color-text);
+}
+@container (max-width: 460px) {
+  .fields { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

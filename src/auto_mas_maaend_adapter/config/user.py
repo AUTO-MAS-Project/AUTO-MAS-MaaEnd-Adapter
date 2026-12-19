@@ -280,6 +280,16 @@ class MaaEndUserConfig(UserEntry):
             default="Inventory",
             description="协议空间策略：库存保持、指定任务或原生配置",
         )
+        task_plan: Annotated[
+            UUID | str,
+            ref(
+                "PlanConfig",
+                default="Fixed",
+                allow_values=("Fixed",),
+                entry_types=(MaaEndPlanConfig,),
+                display_field="Info.Name",
+            ),
+        ] = Field(default="Fixed", description="按日任务覆写计划表")
         sanity_mode: Annotated[
             UUID | str,
             ref(
@@ -524,7 +534,19 @@ class MaaEndUserConfig(UserEntry):
                     hint.update(component="select", options=options)
         return hints
 
-    def get_effective_sanity_task_key(self) -> tuple[dict[str, Any], str]:
+    def get_effective_day_overrides(
+        self, now: datetime | None = None
+    ) -> dict[str, Any]:
+        if self.info.task_plan == "Fixed":
+            return {}
+        plan = self.related_config.get("PlanConfig", {}).get(self.info.task_plan)
+        if isinstance(plan, MaaEndPlanConfig):
+            return plan.get_current_overrides(now)
+        return {}
+
+    def get_effective_sanity_task_key(
+        self, now: datetime | None = None
+    ) -> tuple[dict[str, Any], str]:
         """获取当前生效的完整 MaaEnd key。"""
         mode = self.info.sanity_mode
         if mode == "Fixed":
@@ -541,9 +563,11 @@ class MaaEndUserConfig(UserEntry):
             plan = self.related_config["PlanConfig"][mode]
         except (KeyError, ValueError) as e:
             raise ValueError("引用的理智任务计划表不存在") from e
-        return (plan.get_current_key(), str(mode))
+        return (plan.get_current_key(now), str(mode))
 
-    def get_effective_essence_task_key(self) -> dict[str, Any] | None:
+    def get_effective_essence_task_key(
+        self, now: datetime | None = None
+    ) -> dict[str, Any] | None:
         """读取独立基质配置，计划表当天为协议空间时不执行基质。"""
         mode = self.info.auto_essence_mode
         if mode == "Native":
@@ -561,7 +585,7 @@ class MaaEndUserConfig(UserEntry):
             plan = self.related_config["PlanConfig"][mode]
         except (KeyError, ValueError) as error:
             raise ValueError("引用的基质刷取计划表不存在") from error
-        key = plan.get_current_key()
+        key = plan.get_current_key(now)
         return key if key["SanityTaskType"] == "Essence" else None
 
     def getTags(self) -> list[dict[str, str]]:

@@ -23,7 +23,7 @@ from __future__ import annotations
 import calendar
 from copy import deepcopy
 from datetime import datetime
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from auto_mas_core import PlanEntry
 from auto_mas_core.host.config import (
@@ -31,12 +31,13 @@ from auto_mas_core.host.config import (
     Virtual,
     virtual_field,
 )
+from auto_mas_core.host.config_types import JsonDictString, JsonListString
 from auto_mas_core.host.models_config_shared import (
     normalize_maaend_plan_key,
     schema_model,
 )
 from auto_mas_core.host.utils import constants as _utils_constants
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class PlanDaysConfig(PlanEntry):
@@ -68,9 +69,9 @@ class PlanDaysConfig(PlanEntry):
 
 
 class WeeklyKeyPlan(PlanDaysConfig):
-    def get_current_key(self):
+    def get_current_key(self, now: datetime | None = None):
         key = getattr(
-            self, self.current_group(datetime.now(tz=_utils_constants.UTC4))
+            self, self.current_group(now or datetime.now(tz=_utils_constants.UTC4))
         ).Key
         return key.model_dump(exclude_none=True)
 
@@ -118,20 +119,67 @@ class MaaEndProtocolSpacePlanKey(BaseModel):
 MaaEndPlanKey = MaaEndProtocolSpacePlanKey | MaaEndAutoEssencePlanKey
 
 
+class MaaEndDayOverrides(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    IfProtocolSpace: Optional[bool] = None
+    sanity_strategy: Optional[Literal["Inventory", "MAS", "Native"]] = None
+    ProtocolSpaceObtainModeClaim: Optional[str] = None
+    IfAutoUseSpMedication: Optional[bool] = None
+    SupplyPlanLimits: Optional[JsonDictString] = None
+    IfAutoEssence: Optional[bool] = None
+
+    IfDijiangRewards: Optional[bool] = None
+    IfDeliveryJobs: Optional[bool] = None
+    IfSellProduct: Optional[bool] = None
+    IfAutoStockpile: Optional[bool] = None
+    IfAutoStockStaple: Optional[bool] = None
+    IfAutoSell: Optional[bool] = None
+    IfVisitFriends: Optional[bool] = None
+    IfCreditShoppingN2: Optional[bool] = None
+    IfAutoEcoFarm: Optional[bool] = None
+    IfEnvironmentMonitoring: Optional[bool] = None
+    IfTrialOfSwordmancy: Optional[bool] = None
+    IfDailyRewards: Optional[bool] = None
+    IfResourceRecycleStation: Optional[bool] = None
+    IfPullCountCalculator: Optional[bool] = None
+
+    IfAutoCollect: Optional[bool] = None
+    AutoCollectMode: Optional[Literal["Distributed", "Concentrated"]] = None
+    AutoCollectRoutes: Optional[list[str]] = None
+    AutoCollectCommonRoutes: Optional[list[str]] = None
+
+    IfSeizeDeliveryJobs: Optional[bool] = None
+    SeizeDeliveryJobsReward: Optional[Annotated[float, Field(ge=0, le=9999)]] = None
+    SeizeDeliveryJobsCommissionSource: Optional[
+        Literal["Unlimited", "WulingCity", "TestArea"]
+    ] = None
+    DailyOnceTasks: Optional[JsonListString] = None
+
+    @field_validator("DailyOnceTasks", "SupplyPlanLimits", mode="wrap")
+    @classmethod
+    def validate_override_json(cls, value, handler):
+        # 宿主会将非法 JSON 替换为空容器，覆写时这会清空账号配置。
+        result = handler(value)
+        if result != value:
+            raise ValueError("任务覆写的 JSON 格式不正确")
+        return result
+
+
 class MaaEndPlanConfig(WeeklyKeyPlan):
     class ALLFields(ConfigGroup):
         Key: MaaEndPlanKey = Field(
             description="MaaEnd 计划表专项 key",
             default_factory=MaaEndProtocolSpacePlanKey,
         )
+        Overrides: MaaEndDayOverrides = Field(
+            default_factory=MaaEndDayOverrides, description="按日任务与参数覆写"
+        )
 
     ALL: ALLFields = Field(default_factory=ALLFields)
 
-    class FridayFields(ConfigGroup):
-        Key: MaaEndPlanKey = Field(
-            description="MaaEnd 计划表专项 key",
-            default_factory=MaaEndProtocolSpacePlanKey,
-        )
+    class FridayFields(ALLFields):
+        pass
 
     Friday: FridayFields = Field(default_factory=FridayFields)
 
@@ -181,53 +229,39 @@ class MaaEndPlanConfig(WeeklyKeyPlan):
 
     Info: InfoFields = Field(default_factory=InfoFields)
 
-    class MondayFields(ConfigGroup):
-        Key: MaaEndPlanKey = Field(
-            description="MaaEnd 计划表专项 key",
-            default_factory=MaaEndProtocolSpacePlanKey,
-        )
+    class MondayFields(ALLFields):
+        pass
 
     Monday: MondayFields = Field(default_factory=MondayFields)
 
-    class SaturdayFields(ConfigGroup):
-        Key: MaaEndPlanKey = Field(
-            description="MaaEnd 计划表专项 key",
-            default_factory=MaaEndProtocolSpacePlanKey,
-        )
+    class SaturdayFields(ALLFields):
+        pass
 
     Saturday: SaturdayFields = Field(default_factory=SaturdayFields)
 
-    class SundayFields(ConfigGroup):
-        Key: MaaEndPlanKey = Field(
-            description="MaaEnd 计划表专项 key",
-            default_factory=MaaEndProtocolSpacePlanKey,
-        )
+    class SundayFields(ALLFields):
+        pass
 
     Sunday: SundayFields = Field(default_factory=SundayFields)
 
-    class ThursdayFields(ConfigGroup):
-        Key: MaaEndPlanKey = Field(
-            description="MaaEnd 计划表专项 key",
-            default_factory=MaaEndProtocolSpacePlanKey,
-        )
+    class ThursdayFields(ALLFields):
+        pass
 
     Thursday: ThursdayFields = Field(default_factory=ThursdayFields)
 
-    class TuesdayFields(ConfigGroup):
-        Key: MaaEndPlanKey = Field(
-            description="MaaEnd 计划表专项 key",
-            default_factory=MaaEndProtocolSpacePlanKey,
-        )
+    class TuesdayFields(ALLFields):
+        pass
 
     Tuesday: TuesdayFields = Field(default_factory=TuesdayFields)
 
-    class WednesdayFields(ConfigGroup):
-        Key: MaaEndPlanKey = Field(
-            description="MaaEnd 计划表专项 key",
-            default_factory=MaaEndProtocolSpacePlanKey,
-        )
+    class WednesdayFields(ALLFields):
+        pass
 
     Wednesday: WednesdayFields = Field(default_factory=WednesdayFields)
+
+    def get_current_overrides(self, now: datetime | None = None) -> dict[str, Any]:
+        group = self.current_group(now or datetime.now(tz=_utils_constants.UTC4))
+        return getattr(self, group).Overrides.model_dump(exclude_none=True)
 
     @classmethod
     def normalize_payload(cls, data):
@@ -244,6 +278,8 @@ class MaaEndPlanConfig(WeeklyKeyPlan):
             group_data = normalized_data.get(group)
             if isinstance(group_data, dict):
                 normalized_data[group] = {"Key": normalize_maaend_plan_key(group_data)}
+                if "Overrides" in group_data:
+                    normalized_data[group]["Overrides"] = group_data["Overrides"]
         return normalized_data
 
     async def _activate_from_payload(self, payload, *, regenerate_uuids=False):

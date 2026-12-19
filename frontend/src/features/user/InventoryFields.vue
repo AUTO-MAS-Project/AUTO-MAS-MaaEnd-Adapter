@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { SearchOutlined } from '@ant-design/icons-vue'
 import { NoData } from '@auto-mas/ui'
 import type { PluginPanelContext } from '@auto-mas/host'
 import { translate, type ConfigValue } from '../../shared/fields'
-import { choices, type Option, type ResourceOptions } from '../../shared/options'
+import { type Option, type ResourceOptions } from '../../shared/options'
 import { INVENTORY_CATEGORIES, inventoryCategoryFor } from './inventoryCategories'
 import {
-  INVENTORY_TARGET_MAX,
   isInventoryTargetActive,
   isInventoryTargetValid,
   readInventoryTargets,
@@ -18,12 +17,14 @@ const props = defineProps<{
   inventory: NonNullable<ResourceOptions['inventory']>
   defaults: Record<string, string>
   disabled: boolean
+  limits?: string
+  remembered?: Map<string, string>
 }>()
 const emit = defineEmits<{ change: [field: string, value: ConfigValue] }>()
 const t = (key: string, params?: Record<string, string | number>) => translate(props.panel, key, params)
 const task = computed(() => props.panel.values.value.Task)
 const overrides = computed(() =>
-  readInventoryTargets(task.value?.SupplyPlanLimits)
+  readInventoryTargets(props.limits ?? task.value?.SupplyPlanLimits)
 )
 const targets = computed(() =>
   overrides.value === null ? null : { ...props.defaults, ...overrides.value }
@@ -34,6 +35,14 @@ const unknown = computed(() =>
   )
 )
 const drafts = reactive<Partial<Record<string, string | null>>>({})
+const hasInvalid = computed(() => Object.keys(drafts).some(invalidDraft))
+defineExpose({ hasInvalid })
+const localRemembered = new Map<string, string>()
+const rememberedMap = computed(() => props.remembered ?? localRemembered)
+watch(() => props.panel.configRevision.value, () => {
+  for (const key of Object.keys(drafts)) delete drafts[key]
+  rememberedMap.value.clear()
+})
 const search = ref('')
 const plannedOnly = ref(false)
 const activeTab = ref<string>(INVENTORY_CATEGORIES[0].key)
@@ -72,14 +81,41 @@ function invalidDraft(key: string) {
   return !isInventoryTargetValid(draftValue(key) ?? '0')
 }
 
-function setTarget(key: string) {
-  const current = overrides.value
-  const draft = drafts[key]
-  if (current === null || draft === undefined || invalidDraft(key)) return
-  const next = draft ?? '0'
-  delete drafts[key]
-  if (next === (targets.value?.[key] ?? '0')) return
-  emit('change', 'SupplyPlanLimits', JSON.stringify({ ...current, [key]: next }))
+function setTarget(key: string, next = drafts[key]) {
+  if (next === undefined) return
+  drafts[key] = next
+  flushTargets([key])
+}
+
+function flushTargets(keys: string[]) {
+  if (!keys.length) return true
+  if (overrides.value === null || keys.some(invalidDraft)) return false
+  const merged = { ...overrides.value }
+  let changed = false
+  for (const key of keys) {
+    const next = drafts[key] ?? '0'
+    const previous = targets.value?.[key] ?? '0'
+    const nonzero = next === '0' ? previous : next
+    if (isInventoryTargetActive(nonzero)) rememberedMap.value.set(key, nonzero)
+    delete drafts[key]
+    if (next === previous) continue
+    merged[key] = next
+    changed = true
+  }
+  if (changed) emit('change', 'SupplyPlanLimits', JSON.stringify(merged))
+  return true
+}
+
+const stopGuard = props.panel.registerBeforeLeave?.(
+  () => flushTargets(Object.keys(drafts)), { checkpoint: true }
+)
+onScopeDispose(() => stopGuard?.())
+
+function toggleTarget(key: string, enabled: boolean) {
+  if (props.disabled || targets.value === null) return
+  const fallback = props.defaults[key]
+  const restored = rememberedMap.value.get(key) ?? (isInventoryTargetActive(fallback) ? fallback : '1')
+  setTarget(key, enabled ? restored : '0')
 }
 
 async function repair() {
@@ -111,100 +147,131 @@ async function repair() {
       </template>
     </a-alert>
 
-    <div class="inventory-toolbar">
-      <a-input
-        v-model:value="search"
-        :placeholder="t('searchMaterials')"
-        :aria-label="t('searchMaterials')"
-        allow-clear
-        class="material-search"
-      >
-        <template #prefix><SearchOutlined /></template>
-      </a-input>
-      <a-checkbox v-model:checked="plannedOnly">{{ t('plannedOnly') }}</a-checkbox>
-    </div>
-    <div class="inventory-summary">
-      <span>{{ t('inventoryPlannedCount', { n: plannedCount }) }}</span>
-      <span>{{ t('inventoryTargetHint') }}</span>
+    <div v-if="limits === undefined" class="inventory-preferences">
+      <a-form-item :label="t('ProtocolSpaceObtainModeClaim')">
+        <a-select
+          :options="inventory.claimModes"
+          :value="task?.ProtocolSpaceObtainModeClaim"
+          :disabled="disabled"
+          @change="(next: string) => emit('change', 'ProtocolSpaceObtainModeClaim', next)"
+        />
+      </a-form-item>
+      <a-form-item :label="t('IfAutoUseSpMedication')">
+        <a-switch
+          :aria-label="t('IfAutoUseSpMedication')"
+          :checked="task?.IfAutoUseSpMedication === true"
+          :disabled="disabled"
+          @change="(next: boolean) => emit('change', 'IfAutoUseSpMedication', next)"
+        />
+      </a-form-item>
     </div>
 
-    <a-tabs v-if="groups.length" v-model:active-key="activeTab">
-      <a-tab-pane v-for="group in groups" :key="group.key">
-        <template #tab>
-          {{ t(group.key) }}
-          <span class="category-count">{{ group.inputs.length }}</span>
-        </template>
-        <a-table
-          :data-source="filterRows(group.inputs)"
-          :columns="columns"
-          row-key="value"
-          :pagination="false"
-          size="middle"
-        >
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'target'">
-              <a-input-number
-                class="inventory-target"
-                :value="draftValue(record.value)"
-                string-mode
-                :min="'0'"
-                :max="INVENTORY_TARGET_MAX"
-                :status="invalidDraft(record.value) ? 'error' : undefined"
-                :disabled="disabled || targets === null"
-                :aria-label="`${record.label} ${t('inventoryTarget')}`"
-                :aria-invalid="invalidDraft(record.value)"
-                @update:value="(next: string | null) => (drafts[record.value] = next)"
-                @blur="setTarget(record.value)"
-              />
-              <div v-if="invalidDraft(record.value)" role="alert" class="inventory-target-error">
-                {{ t('inventoryWholeNumber') }}
-              </div>
-            </template>
-            <a-badge
-              v-else-if="column.key === 'participation'"
-              :color="isActive(record.value) ? 'var(--ant-color-primary)' : 'var(--ant-color-text-quaternary)'"
-              :text="t(isActive(record.value) ? 'inventoryIncluded' : 'inventoryExcluded')"
-            />
+    <div class="inventory-panel">
+      <div class="inventory-toolbar">
+        <div class="inventory-filters">
+          <a-input
+            v-model:value="search"
+            :placeholder="t('searchMaterials')"
+            :aria-label="t('searchMaterials')"
+            allow-clear
+            class="material-search"
+          >
+            <template #prefix><SearchOutlined /></template>
+          </a-input>
+          <a-checkbox v-model:checked="plannedOnly">{{ t('plannedOnly') }}</a-checkbox>
+        </div>
+        <span class="maaend-hint">{{ t('inventoryPlannedCount', { n: plannedCount }) }}</span>
+      </div>
+      <p class="maaend-hint">{{ t('inventoryTargetHint') }}</p>
+
+      <a-tabs v-if="groups.length" v-model:active-key="activeTab">
+        <a-tab-pane v-for="group in groups" :key="group.key">
+          <template #tab>
+            {{ t(group.key) }}
+            <span class="category-count">{{ group.inputs.length }}</span>
           </template>
-          <template #emptyText><NoData :description="t('inventoryNoMatches')" /></template>
-        </a-table>
-      </a-tab-pane>
-    </a-tabs>
-    <NoData v-else :description="t('inventoryNoMatches')" />
-
-    <a-row :gutter="[24, 16]" class="inventory-preferences">
-      <a-col :xs="24" :sm="12">
-        <a-form-item :label="t('ProtocolSpaceObtainModeClaim')">
-          <a-select
-            :options="inventory.claimModes"
-            :value="task?.ProtocolSpaceObtainModeClaim"
-            :disabled="disabled"
-            @change="(next: string) => emit('change', 'ProtocolSpaceObtainModeClaim', next)"
-          />
-        </a-form-item>
-      </a-col>
-      <a-col :xs="24" :sm="12">
-        <a-form-item :label="t('IfAutoUseSpMedication')">
-          <a-select
-            :options="choices(['useMedication', 'skipMedication'], t)"
-            :value="task?.IfAutoUseSpMedication ? 'useMedication' : 'skipMedication'"
-            :disabled="disabled"
-            @change="(next: string) => emit('change', 'IfAutoUseSpMedication', next === 'useMedication')"
-          />
-        </a-form-item>
-      </a-col>
-    </a-row>
+          <a-table
+            :data-source="filterRows(group.inputs)"
+            :columns="columns"
+            row-key="value"
+            :pagination="false"
+            :scroll="{ x: 440, y: 360 }"
+            size="middle"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'target'">
+                <a-input-number
+                  class="inventory-target"
+                  :value="draftValue(record.value)"
+                  string-mode
+                  :status="invalidDraft(record.value) ? 'error' : undefined"
+                  :disabled="disabled || targets === null"
+                  :aria-label="`${record.label} ${t('inventoryTarget')}`"
+                  :aria-invalid="invalidDraft(record.value)"
+                  @update:value="drafts[record.value] = $event"
+                  @blur="setTarget(record.value)"
+                  @press-enter="setTarget(record.value)"
+                />
+                <div v-if="invalidDraft(record.value)" role="alert" class="inventory-target-error">
+                  {{ t('inventoryWholeNumber') }}
+                </div>
+              </template>
+              <a-space v-else-if="column.key === 'participation'">
+                <a-switch
+                  size="small"
+                  :aria-label="`${record.label} ${t('inventoryParticipation')}`"
+                  :checked="isActive(record.value)"
+                  :disabled="disabled || targets === null"
+                  @change="(enabled: boolean) => toggleTarget(record.value, enabled)"
+                />
+                {{ t(isActive(record.value) ? 'inventoryIncluded' : 'inventoryExcluded') }}
+              </a-space>
+            </template>
+            <template #emptyText><NoData :description="t('inventoryNoMatches')" /></template>
+          </a-table>
+        </a-tab-pane>
+      </a-tabs>
+      <NoData v-else :description="t('inventoryNoMatches')" />
+    </div>
   </div>
 </template>
 
 <style scoped>
 .inventory-section {
   width: 100%;
+  gap: 14px;
+}
+.inventory-preferences,
+.inventory-panel {
+  width: 100%;
+  max-width: 760px;
+  box-sizing: border-box;
+}
+.inventory-preferences {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 8px 24px;
+}
+.inventory-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 10px;
+  background: var(--ant-color-fill-quaternary);
+}
+.inventory-filters {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 .inventory-toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   justify-content: space-between;
   flex-wrap: wrap;
 }
@@ -217,14 +284,6 @@ async function repair() {
 .material-search {
   width: 240px;
   max-width: 100%;
-}
-.inventory-summary {
-  display: flex;
-  gap: 8px 24px;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
 }
 .inventory-preferences :deep(.ant-form-item) {
   margin-bottom: 0;

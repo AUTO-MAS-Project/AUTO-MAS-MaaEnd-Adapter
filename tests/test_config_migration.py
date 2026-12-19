@@ -1,17 +1,75 @@
 """配置模型迁移：旧字段形状与插件基类投影。"""
 
+from datetime import datetime
 from uuid import UUID
 
 import pytest
 from app.config import ConfigCollection, config_manager
 from app.models.config import MaaEndConfig as BuiltinMaaEndConfig
 from app.utils import io
+from pydantic import ValidationError
 
 from auto_mas_maaend_adapter.config import (
     MaaEndConfig,
     MaaEndPlanConfig,
     MaaEndUserConfig,
 )
+
+
+def test_plan_preserves_explicit_overrides_and_legacy_slots():
+    overrides = {
+        "IfAutoCollect": False,
+        "SeizeDeliveryJobsReward": 0,
+        "AutoCollectRoutes": [],
+    }
+    normalized = MaaEndPlanConfig.normalize_payload(
+        {
+            "Days": {
+                "Monday": {"Overrides": {**overrides, "IfAutoEssence": None}},
+                "Tuesday": {"SanityTaskType": "Essence"},
+            },
+            "Info": {"Mode": "Weekly"},
+        }
+    )
+    assert set(normalized["Tuesday"]) == {"Key"}
+    plan = MaaEndPlanConfig.model_validate(normalized)
+    assert plan.get_current_overrides(datetime(2026, 12, 14)) == overrides
+    assert plan.get_current_overrides(datetime(2026, 12, 15)) == {}
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        MaaEndPlanConfig.model_validate({"Day31": {"Overrides": {"unknown": True}}})
+    with pytest.raises(ValidationError, match="DailyOnceTasks"):
+        MaaEndPlanConfig.model_validate(
+            {"ALL": {"Overrides": {"DailyOnceTasks": "not-json"}}}
+        )
+    with pytest.raises(ValidationError, match="SupplyPlanLimits"):
+        MaaEndPlanConfig.model_validate(
+            {"ALL": {"Overrides": {"SupplyPlanLimits": "[]"}}}
+        )
+
+
+def test_day_override_follows_task_plan_only(monkeypatch):
+    plans = {
+        name: MaaEndPlanConfig.model_validate(
+            {"ALL": {"Overrides": {"DailyOnceTasks": f'["{name}"]'}}}
+        )
+        for name in ("task", "sanity", "essence")
+    }
+    monkeypatch.setattr(MaaEndUserConfig, "related_config", {"PlanConfig": plans})
+    user = MaaEndUserConfig.model_validate(
+        {
+            "info": {
+                "task_plan": "task",
+                "sanity_strategy": "MAS",
+                "sanity_mode": "sanity",
+                "auto_essence_mode": "essence",
+            }
+        }
+    )
+    assert user.get_effective_day_overrides() == {"DailyOnceTasks": '["task"]'}
+    del plans["task"]
+    assert user.get_effective_day_overrides() == {}
+    user.info.task_plan = "Fixed"
+    assert user.get_effective_day_overrides() == {}
 
 
 def test_script_payload_moves_user_data_to_users():

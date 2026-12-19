@@ -2,7 +2,6 @@
 import { computed } from 'vue'
 import { ThunderboltOutlined } from '@ant-design/icons-vue'
 import { FieldLabelWithHint } from '@auto-mas/ui'
-import { booleanOptions } from '../../shared/booleanOptions'
 
 /**
  * 终末地客户端更新（托管页内卡片）。
@@ -25,7 +24,6 @@ const emit = defineEmits<{
   timeoutBlur: []
   check: []
 }>()
-const autoUpdateOptions = computed(() => booleanOptions(props.t))
 const autoUpdateHint = computed(() =>
   props.t(props.launcherMode ? 'autoUpdateLauncherHint' : 'autoUpdateHint')
 )
@@ -38,11 +36,9 @@ const autoUpdateHint = computed(() =>
         <template #label>
           <FieldLabelWithHint :text="t('gameAutoUpdate')" :hint="autoUpdateHint" variant="form" />
         </template>
-        <a-select
-          :value="autoUpdate"
-          :options="autoUpdateOptions"
-          size="large"
-          style="width: 100%"
+        <a-switch
+          :checked="autoUpdate"
+          :aria-label="t('gameAutoUpdate')"
           :disabled="disabled || launcherMode"
           @change="(next: boolean) => emit('save', 'IfAutoUpdate', next)"
         />
@@ -62,7 +58,6 @@ const autoUpdateHint = computed(() =>
           :min="1"
           :max="9999"
           :precision="0"
-          size="large"
           style="width: 100%"
           :disabled="disabled"
           @blur="emit('timeoutBlur')"
@@ -74,7 +69,7 @@ const autoUpdateHint = computed(() =>
         <template #label>{{ t('gameManualUpdate') }}</template>
         <a-tooltip :title="hasPath ? '' : t('pickClientPath')">
           <span class="maaend-inline-block">
-            <a-button size="large" :disabled="!running && (disabled || !hasPath)" @click="emit('check')">
+            <a-button :disabled="!running && (disabled || !hasPath)" @click="emit('check')">
               <template #icon><ThunderboltOutlined /></template>
               {{ t(running ? 'viewUpdate' : 'checkUpdate') }}
             </a-button>

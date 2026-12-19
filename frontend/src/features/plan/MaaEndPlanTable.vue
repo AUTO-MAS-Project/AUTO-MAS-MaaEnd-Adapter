@@ -1,177 +1,64 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { SectionCard } from '@auto-mas/ui'
-import { usePanel, type PluginPanelContext } from '@auto-mas/host'
-import { assertSaved, panelChanges, translate, type ConfigValue } from '../../shared/fields'
-import { useOperationStatus } from '../../shared/operations'
-import { loadOptions } from '../../shared/api'
-import { slotColumns, slotEditable, slotLabel } from '../../shared/keys'
-import { buildPlanKey } from '../../shared/planKey'
-import type { ResourceOptions } from '../../shared/options'
-import type { PlanContext } from '../../shared/types'
+import { computed } from 'vue'
 import SanityField from '../user/SanityField.vue'
+import TaskState from './TaskState.vue'
+import { quickTasks, type PlanEvents, type PlanProps, type PlanRow } from './plan'
 
-const props = defineProps<{ panel: PluginPanelContext }>()
-const panel = usePanel(props.panel)
-const { values: config } = panel
-const { disabled, error, working, runOperation } = useOperationStatus(panel)
-const t = (key: string, params?: Record<string, string | number>) => translate(panel, key, params)
-
-const fields = ['SanityTaskType', 'AutoEssenceMenu', 'CurrentTask', 'RewardsSetOption'] as const
-const simpleWidths = [140, 140, 220, 160]
-const modes = ['config', 'simple'] as const
-const view = ref<(typeof modes)[number]>('config')
-const context = shallowRef<PlanContext>()
-const resources = shallowRef<ResourceOptions>()
-const pendingKeys = new Map<string, Record<string, ConfigValue>>()
-
-watch(
-  () => [config.value.Info?.Mode, config.value.Info?.RotateDays, panel.configRevision.value] as const,
-  ([mode, rotateDays]) => {
-    if (mode === 'ALL' || mode === 'Weekly' || mode === 'Rotate') {
-      context.value = { mode, rotateDays: Number(rotateDays) }
-    }
-  },
-  { immediate: true }
-)
-
-const label = (key: string) => slotLabel(key, t)
-
-function keyFor(slot: string) {
-  const key: unknown = config.value[slot]?.Key
-  return key && typeof key === 'object' && !Array.isArray(key) ? key as Record<string, ConfigValue> : {}
-}
-
-const optionsEmpty = computed(
-  () =>
-    resources.value &&
-    !resources.value.crisisDrills.length &&
-    !resources.value.essenceLocations.length &&
-    !resources.value.essenceTargetWeaponGroups.length
-)
-
-const tables = computed(() =>
-  modes.map(mode => {
-    const simple = mode === 'simple'
-    const slots = slotColumns(context.value, simple)
-    const columns = simple ? fields : slots
-    const rows = simple ? slots : fields
-    return {
-      mode,
-      columns: [
-        {
-          title: t(simple ? 'time' : 'field'),
-          dataIndex: 'label',
-          key: 'label',
-          width: 120,
-          fixed: 'left' as const,
-          align: 'center' as const,
-        },
-        ...columns.map((key, index) => ({
-          title: label(key),
-          key,
-          width: simple ? simpleWidths[index] : 160,
-          align: 'center' as const,
-        })),
-      ],
-      rows: rows.map(row => ({
-        rowKey: row,
-        label: label(row),
-        cells: Object.fromEntries(columns.map(column => {
-          const slot = simple ? row : column
-          return [column, {
-            slot,
-            field: (simple ? column : row) as (typeof fields)[number],
-            value: keyFor(slot),
-          }]
-        })),
-      })),
-    }
-  })
-)
-
-function refresh() {
-  return runOperation(async () => {
-    resources.value = await loadOptions(panel)
-  })
-}
-
-onMounted(refresh)
-
-function edit(slot: string, field: string, value: ConfigValue) {
-  return runOperation(async () => {
-    // 同一时刻的字段事件都提交整份 Key；后到的事件须带上尚待宿主回读的修改。
-    const next = buildPlanKey(pendingKeys.get(slot) ?? keyFor(slot), { [field]: value })
-    pendingKeys.set(slot, next)
-    try {
-      const changes = panelChanges([{ group: slot, field: 'Key', value: next }])
-      assertSaved(await panel.saveConfig(changes))
-    } finally {
-      if (pendingKeys.get(slot) === next) pendingKeys.delete(slot)
-    }
-  })
-}
+const props = defineProps<PlanProps>()
+const emit = defineEmits<PlanEvents>()
+const columns = computed(() => [
+  { key: 'slot', title: props.t('planSlot'), width: 112, fixed: 'left' },
+  { key: 'SanityTaskType', title: props.t('SanityTaskType'), width: 140 },
+  { key: 'AutoEssenceMenu', title: props.t('AutoEssenceMenu'), width: 120 },
+  { key: 'CurrentTask', title: props.t('planTarget'), width: 240 },
+  { key: 'RewardsSetOption', title: props.t('RewardsSetOption'), width: 112 },
+  { key: 'overrides', title: props.t('planOverrides'), width: 180 },
+  { key: 'detail', title: props.t('planDetail'), width: 104, fixed: 'right', ellipsis: true },
+].map(column => ({ ...column, align: 'center' })))
+const rowClass = (row: PlanRow) => row.slot === props.currentSlot ? 'current-slot' : ''
 </script>
 
 <template>
-  <div class="maaend-panel">
-    <a-alert v-if="error" type="error" show-icon closable :message="error" @close="error = ''">
-      <template #action>
-        <a-button size="small" :disabled="working" @click="refresh">{{ t('retry') }}</a-button>
-      </template>
-    </a-alert>
-
-    <SectionCard v-if="context" variant="plain" :title="t('planView')">
-      <template #actions>
-        <a-radio-group v-model:value="view" option-type="button" button-style="solid" size="small">
-          <a-radio-button value="config">{{ t('planConfig') }}</a-radio-button>
-          <a-radio-button value="simple">{{ t('planSimple') }}</a-radio-button>
-        </a-radio-group>
-      </template>
-
-      <div class="maaend-section-stack">
-        <a-alert v-if="optionsEmpty" type="info" show-icon :message="t('planOptionsEmpty')" />
-
-        <div v-for="table in tables" v-show="view === table.mode" :key="table.mode" class="maaend-plan-grid">
-          <a-table
-            :columns="table.columns"
-            :data-source="table.rows"
-            row-key="rowKey"
-            :pagination="false"
-            bordered
-            size="middle"
-            :scroll="{ x: 'max-content' }"
-          >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'label'">{{ record.label }}</template>
-              <SanityField
-                v-else
-                :field="record.cells[column.key].field"
-                :value="record.cells[column.key].value"
-                :resources="resources"
-                :disabled="disabled || !slotEditable(context, record.cells[column.key].slot)"
-                :t="t"
-                compact
-                @change="(field, value) => edit(record.cells[column.key].slot, field, value)"
-              />
-            </template>
-          </a-table>
-        </div>
-      </div>
-    </SectionCard>
-  </div>
+  <a-table :columns="columns" :data-source="rows" row-key="slot" :row-class-name="rowClass"
+    size="small" table-layout="fixed" :scroll="{ x: 1008 }" :pagination="false" bordered>
+    <template #bodyCell="{ column, record }">
+      <strong v-if="column.key === 'slot'">{{ record.label }}</strong>
+      <a-popover v-else-if="column.key === 'overrides'" trigger="click" placement="bottomRight">
+        <a-button size="small" type="text" :class="{ muted: !record.count }" :disabled="disabled">
+          {{ record.count ? t('planCount', { n: record.count }) : t('inheritAccount') }}
+        </a-button>
+        <template #content>
+          <div class="mas-plugin-root" data-plugin-id="maaend_adapter">
+            <div class="maaend-section-stack">
+              <div v-for="name in quickTasks" :key="name" class="quick-task">
+                {{ t(name) }}
+                <TaskState :value="record.overrides['If' + name]" :disabled="disabled" :t="t"
+                  @change="emit('override', record.slot, { ['If' + name]: $event })" />
+              </div>
+              <a-button size="small"
+                :disabled="disabled || !quickTasks.some(name => record.overrides['If' + name] != null)"
+                @click="emit('override', record.slot, Object.fromEntries(quickTasks.map(name => ['If' + name, null])))">
+                {{ t('inheritAll') }}
+              </a-button>
+            </div>
+          </div>
+        </template>
+      </a-popover>
+      <a-button v-else-if="column.key === 'detail'" type="link" size="small" class="detail-link"
+        :title="t('planDetail')" @click="emit('open', record.slot)">
+        {{ t('planDetail') }}
+      </a-button>
+      <SanityField v-else :field="column.key" :value="record.keyData" :resources="resources"
+        :disabled="disabled" :t="t" compact
+        @change="(field, value) => emit('editKey', record.slot, field, value)" />
+    </template>
+  </a-table>
 </template>
 
 <style scoped>
-.maaend-plan-grid {
-  overflow: hidden;
-}
-
-.maaend-plan-grid :deep(.ant-table-cell) {
-  vertical-align: middle;
-}
-
-.maaend-plan-grid :deep(.ant-select-selector) {
-  min-height: 32px;
-}
+.quick-task { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.muted { color: var(--ant-color-text-tertiary); }
+.detail-link { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+:deep(.current-slot > td.ant-table-cell) { background: var(--ant-color-primary-bg); }
+:deep(.current-slot > td:first-child) { box-shadow: inset 3px 0 var(--ant-color-primary); color: var(--ant-color-primary); }
 </style>

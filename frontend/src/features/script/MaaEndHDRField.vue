@@ -35,7 +35,6 @@ const options = computed(() => [
           :value="value"
           :options="options"
           :disabled="disabled"
-          size="large"
           style="width: 100%"
           @change="(next: string) => emit('change', next)"
         />

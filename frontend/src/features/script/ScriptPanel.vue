@@ -20,7 +20,6 @@ import {
 } from '../../shared/fields'
 import { useOperationStatus } from '../../shared/operations'
 import { detectLauncher, editorRequest, loadOptions } from '../../shared/api'
-import { booleanOptions } from '../../shared/booleanOptions'
 import type { FieldOf } from '../../shared/contracts'
 import type { ResourceOptions } from '../../shared/options'
 import type { LauncherSource, ScriptContext, UpdateState } from '../../shared/types'
@@ -572,7 +571,6 @@ async function retryLoad() {
               </template>
               <a-input
                 v-model:value="draft.name"
-                size="large"
                 :placeholder="t('enterScriptName')"
                 :disabled="disabled"
                 @blur="saveName"
@@ -619,7 +617,6 @@ async function retryLoad() {
                 :options="resources?.controllers ?? []"
                 :placeholder="t('select')"
                 :loading="loading"
-                size="large"
                 style="width: 100%"
                 :disabled="disabled || !resources"
                 @change="chooseController"
@@ -635,11 +632,9 @@ async function retryLoad() {
                   variant="form"
                 />
               </template>
-              <a-select
-                :value="closeOnFinish"
-                :options="booleanOptions(t)"
-                size="large"
-                style="width: 100%"
+              <a-switch
+                :checked="closeOnFinish"
+                :aria-label="t('closeGameAfterTask')"
                 :disabled="disabled"
                 @change="(next: boolean) => commit('Game', 'CloseOnFinish', next)"
               />
@@ -686,7 +681,7 @@ async function retryLoad() {
                     variant="form"
                   />
                 </template>
-                <a-input :value="boundPath" :placeholder="t('bindGame')" size="large" readonly />
+                <a-input :value="boundPath" :placeholder="t('bindGame')" readonly />
               </a-form-item>
             </a-col>
             <a-col :xs="24" :md="6">
@@ -700,7 +695,6 @@ async function retryLoad() {
                 </template>
                 <a-input
                   v-model:value="draft.arguments"
-                  size="large"
                   :placeholder="t('enterLaunchArguments')"
                   :disabled="disabled || launchMode !== 'MAS'"
                   @blur="commit('Game', 'Arguments', draft.arguments)"
@@ -724,7 +718,6 @@ async function retryLoad() {
                   :min="60"
                   :max="9999"
                   :precision="0"
-                  size="large"
                   style="width: 100%"
                   :disabled="disabled"
                   @blur="blurGameNumber('WaitTime', 60)"
@@ -733,16 +726,14 @@ async function retryLoad() {
             </a-col>
           </a-row>
 
-          <a-divider orientation="left">{{ t('launchSettings') }}</a-divider>
+          <h3 class="maaend-sub-title">{{ t('launchSettings') }}</h3>
           <a-row :gutter="24">
             <a-col :span="24">
               <a-form-item :help="resolutionHelp">
                 <template #label>{{ t('setResolution') }}</template>
-                <a-select
-                  :value="setResolution"
-                  :options="booleanOptions(t)"
-                  size="large"
-                  style="width: 100%"
+                <a-switch
+                  :checked="setResolution"
+                  :aria-label="t('setResolution')"
                   :disabled="disabled || !canSetResolution"
                   @change="(next: boolean) => commit('Game', 'SetResolution', next)"
                 />
@@ -758,7 +749,7 @@ async function retryLoad() {
           />
 
           <template v-if="closeOnFinish">
-            <a-divider orientation="left">{{ t('finishSettings') }}</a-divider>
+            <h3 class="maaend-sub-title">{{ t('finishSettings') }}</h3>
             <a-alert
               v-if="restoreSelection === 'Original' && !boundPath"
               type="warning"
@@ -772,7 +763,6 @@ async function retryLoad() {
                   <a-select
                     :value="restoreSelection"
                     :options="restoreDisplayOptions"
-                    size="large"
                     style="width: 100%"
                     :disabled="disabled"
                     @change="changeRestoreDisplay"
@@ -785,7 +775,6 @@ async function retryLoad() {
                   <a-select
                     :value="restoreResolution || undefined"
                     :options="restoreResolutionOptions"
-                    size="large"
                     style="width: 100%"
                     :disabled="disabled"
                     @change="(next: string) => commit('Game', 'RestoreResolution', next)"
@@ -803,7 +792,6 @@ async function retryLoad() {
                     :min="1"
                     :max="16384"
                     :precision="0"
-                    size="large"
                     style="width: 100%"
                     :disabled="disabled"
                     @blur="blurGameNumber('RestoreResolutionWidth', 1920)"
@@ -818,7 +806,6 @@ async function retryLoad() {
                     :min="1"
                     :max="16384"
                     :precision="0"
-                    size="large"
                     style="width: 100%"
                     :disabled="disabled"
                     @blur="blurGameNumber('RestoreResolutionHeight', 1080)"
@@ -836,6 +823,7 @@ async function retryLoad() {
             />
           </template>
 
+          <h3 class="maaend-sub-title">{{ t('gameUpdate') }}</h3>
           <a-alert
             v-if="updatePollError && !updateModal.open"
             type="warning"
