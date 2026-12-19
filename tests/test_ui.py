@@ -1,10 +1,14 @@
 """托管、账号和计划编辑器的宿主契约。"""
 
 import json
+import os
+import re
 from email import message_from_bytes
+from email.parser import BytesParser
 from pathlib import Path
 from shutil import copy2, copytree
 from unittest.mock import Mock
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 import pytest
@@ -23,10 +27,12 @@ from app.plugin.types import PluginState
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+import auto_mas_maaend_adapter
+
 NAME = "maaend_adapter"
 MODULE = "auto_mas_maaend_adapter"
 SOURCE = Path(__file__).resolve().parents[1]
-PACKAGE = SOURCE / "src" / MODULE
+PACKAGE = Path(auto_mas_maaend_adapter.__file__).resolve().parent
 PAGES = {"script", "user", "plan"}
 LOCALES = ("zh-CN", "zh-TW", "en-US", "ja-JP", "de-DE", "sv-SE")
 
@@ -295,17 +301,45 @@ async def test_plan_options_merge_routes_and_inventory(monkeypatch, tmp_path):
         assert [item.value for item in items] == group.defaultCases
 
 
-def test_wheel_contains_ui_and_locales(monkeypatch, tmp_path):
-    from setuptools.build_meta import build_wheel
+def _check_market_metadata(archive):
+    [path] = [p for p in archive.namelist() if p.endswith(".dist-info/METADATA")]
+    info = BytesParser().parsebytes(archive.read(path))
+    for item in info.get_all("Project-URL", []):
+        _, url = item.split(",", 1)
+        parsed = urlsplit(url.strip())
+        assert parsed.scheme in {"https", "http"} and parsed.netloc
+    body = info.get_payload(decode=True).decode("utf-8")
+    match = re.match(r"^\s*<!--\s*auto-mas:i18n\s+(.*?)\s*-->", body, re.DOTALL)
+    assert match, "wheel 缺少插件市场多语言展示声明"
+    display = json.loads(match[1])
+    for locale in ("zh_CN", "en", "ja"):
+        for field in ("display_name_i18n", "description_i18n"):
+            value = display[field].get(locale)
+            assert isinstance(value, str) and value.strip(), (field, locale)
+        tags = display["tags_i18n"].get(locale)
+        assert (
+            isinstance(tags, list)
+            and tags
+            and all(isinstance(tag, str) and tag.strip() for tag in tags)
+        ), locale
 
-    checkout = tmp_path / "sources"
-    checkout.mkdir()
-    for filename in ("pyproject.toml", "README.md", "LICENSE"):
-        copy2(SOURCE / filename, checkout)
-    copytree(PACKAGE, checkout / "src" / MODULE)
-    monkeypatch.chdir(checkout)
-    wheel = tmp_path / build_wheel(str(tmp_path))
+
+def test_wheel_contains_ui_and_locales(monkeypatch, tmp_path):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        [wheel] = (SOURCE / "dist").glob("*.whl")
+        assert not PACKAGE.is_relative_to(SOURCE / "src")
+    else:
+        from setuptools.build_meta import build_wheel
+
+        checkout = tmp_path / "sources"
+        checkout.mkdir()
+        for filename in ("pyproject.toml", "README.md", "LICENSE"):
+            copy2(SOURCE / filename, checkout)
+        copytree(PACKAGE, checkout / "src" / MODULE)
+        monkeypatch.chdir(checkout)
+        wheel = tmp_path / build_wheel(str(tmp_path))
     with ZipFile(wheel) as archive:
+        _check_market_metadata(archive)
         metadata = next(
             name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
         )
