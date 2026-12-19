@@ -1049,6 +1049,58 @@ async def test_all_users_in_maintenance_leave_installation_untouched(
     notice.assert_awaited_once()
 
 
+async def test_check_keeps_run_date_when_routes_are_reloaded(installation, monkeypatch):
+    runner = await _build_task(installation, [{"Task": {"IfAutoCollect": True}}])
+    _write_queue(installation, runner)
+    account = next(runner.script_config.users.values())
+    worker = runner.build_worker(
+        runner.script_info.user_list[0], account, device=runner.device
+    )
+    start = datetime(2026, 12, 18, 23, 59, tzinfo=UTC4)
+    account.Data.LastProxyDate = start - timedelta(days=1)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = start
+    monkeypatch.setattr(auto_proxy, "datetime", clock)
+    routes = ["Route1", "Route2", "Route3"]
+    group = {
+        "value": "routes",
+        "configKey": "AutoCollectRoutes",
+        "options": [{"value": route} for route in routes],
+        "defaultCases": routes,
+    }
+    monkeypatch.setattr(
+        auto_proxy,
+        "get_loaded_maaend_options",
+        lambda _: {"autoCollectGroups": [group]},
+    )
+
+    assert await worker.check() is None
+    assert worker._plan_run_at == worker.auto_collect_run_at == start
+    initial_routes = worker.auto_collect_routes
+    clock.now.return_value = start + timedelta(minutes=2)
+    worker._prepare_auto_collect_routes()
+    assert worker.auto_collect_routes == initial_routes
+    assert worker.auto_collect_run_at == account.Data.LastProxyDate == start
+    assert worker.curdate == "2026-12-18"
+
+
+def test_inventory_ignores_only_zero_unknown_targets(installation):
+    loader = MaaEndResourceLoader.get_loaded(installation)
+    loader.get_options()
+    task = {}
+    limits = {"material": "10", "新材料": "0"}
+    loader.write_inventory_options(
+        task, json.dumps(limits), "ObtainScaling2", use_medication=False
+    )
+    assert task["optionValues"]["SupplyPlanLimits"]["values"] == {"material": "10"}
+
+    limits["新材料"] = "1"
+    with pytest.raises(ValueError, match="新材料"):
+        loader.write_inventory_options(
+            task, json.dumps(limits), "ObtainScaling2", use_medication=False
+        )
+
+
 async def test_check_snapshots_day_overrides_without_saving_them(
     installation, monkeypatch
 ):

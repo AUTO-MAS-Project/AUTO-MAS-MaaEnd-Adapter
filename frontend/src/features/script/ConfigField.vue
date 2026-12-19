@@ -14,6 +14,7 @@ const props = defineProps<{
   min?: number
   max?: number
   step?: number
+  live?: boolean
   nullable?: boolean
   disabled?: boolean
   compact?: boolean
@@ -62,11 +63,21 @@ function commitText() {
   emit('change', next)
 }
 
+const invalidNumber = computed(() => {
+  const value = numberDraft.value
+  return value === null || !Number.isFinite(value) ||
+    (props.min !== undefined && value < props.min) ||
+    (props.max !== undefined && value > props.max)
+})
+defineExpose({ invalidNumber })
+
+function updateNumber(value: number | null) {
+  numberDraft.value = value
+  if (props.live) commitNumber()
+}
+
 function commitNumber() {
-  if (numberDraft.value === null || Number.isNaN(numberDraft.value)) return
-  if (props.min !== undefined && numberDraft.value < props.min) return
-  if (props.max !== undefined && numberDraft.value > props.max) return
-  if (numberDraft.value === toNumber(props.value)) return
+  if (invalidNumber.value || numberDraft.value === toNumber(props.value)) return
   emit('change', numberDraft.value)
 }
 
@@ -166,9 +177,11 @@ function handleMultiSelect(next: unknown) {
 
     <a-input-number
       v-else-if="type === 'number'"
-      v-model:value="numberDraft"
-      :min="min"
-      :max="max"
+      :value="numberDraft"
+      :min="live ? undefined : min"
+      :max="live ? undefined : max"
+      :status="live && invalidNumber ? 'error' : undefined"
+      @update:value="updateNumber"
       :step="step"
       :placeholder="placeholder"
       :disabled="disabled"

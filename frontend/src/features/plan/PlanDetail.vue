@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { ArrowLeftOutlined, UndoOutlined } from '@ant-design/icons-vue'
 import type { PluginPanelContext } from '@auto-mas/host'
 import { choices, taskGroups } from '../../shared/options'
@@ -18,6 +18,23 @@ const props = defineProps<PlanProps & {
 const emit = defineEmits<PlanEvents>()
 const active = ref('ProtocolSpace')
 const data = computed(() => props.row.overrides)
+const rewardDraft = ref<number | null>()
+const invalidReward = computed(() => rewardDraft.value !== undefined)
+watch([() => props.row.slot, active, () => data.value.SeizeDeliveryJobsReward, props.panel.configRevision], () => {
+  rewardDraft.value = undefined
+})
+function updateReward(value: number | null) {
+  if (value === null || !Number.isFinite(value) || value < 0 || value > 9999) {
+    rewardDraft.value = value
+    return
+  }
+  rewardDraft.value = undefined
+  save('SeizeDeliveryJobsReward', value)
+}
+const stopRewardGuard = props.panel.registerBeforeLeave?.(
+  () => !invalidReward.value, { checkpoint: true }
+)
+onScopeDispose(() => stopRewardGuard?.())
 const sanity = ['ProtocolSpace', 'AutoEssence']
 const navigation = [
   { title: 'sanityGroup', items: sanity },
@@ -183,8 +200,9 @@ function toggleDaily(name: string, checked: boolean) {
             <OverrideField :title="t('SeizeDeliveryJobsReward')" :overridden="data.SeizeDeliveryJobsReward != null"
               :disabled="disabled" :t="t" @toggle="save('SeizeDeliveryJobsReward', $event ? 15.9 : null)">
               <a-input-number class="override-input" :aria-label="t('SeizeDeliveryJobsReward')"
-                :value="data.SeizeDeliveryJobsReward" :min="0" :max="9999" :step="0.1" :disabled="disabled"
-                @change="(value: number | null) => value != null && save('SeizeDeliveryJobsReward', value)" />
+                :value="invalidReward ? rewardDraft : data.SeizeDeliveryJobsReward"
+                :status="invalidReward ? 'error' : undefined" :step="0.1" :disabled="disabled"
+                @update:value="updateReward" />
             </OverrideField>
             <OverrideField :title="t('SeizeDeliveryJobsCommissionSource')" :disabled="disabled" :t="t"
               :overridden="data.SeizeDeliveryJobsCommissionSource != null"

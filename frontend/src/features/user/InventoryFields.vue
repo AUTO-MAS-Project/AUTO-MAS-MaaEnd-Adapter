@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { SearchOutlined } from '@ant-design/icons-vue'
 import { NoData } from '@auto-mas/ui'
 import type { PluginPanelContext } from '@auto-mas/host'
@@ -7,7 +7,6 @@ import { translate, type ConfigValue } from '../../shared/fields'
 import { type Option, type ResourceOptions } from '../../shared/options'
 import { INVENTORY_CATEGORIES, inventoryCategoryFor } from './inventoryCategories'
 import {
-  INVENTORY_TARGET_MAX,
   isInventoryTargetActive,
   isInventoryTargetValid,
   readInventoryTargets,
@@ -78,18 +77,43 @@ function invalidDraft(key: string) {
   return !isInventoryTargetValid(draftValue(key) ?? '0')
 }
 
-function setTarget(key: string, next = drafts[key]) {
-  const current = overrides.value
-  if (current === null || next === undefined) return
-  next ??= '0'
-  if (!isInventoryTargetValid(next)) return
-  const previous = targets.value?.[key] ?? '0'
-  const nonzero = next === '0' ? previous : next
-  if (isInventoryTargetActive(nonzero)) remembered.set(key, nonzero)
-  delete drafts[key]
-  if (next === previous) return
-  emit('change', 'SupplyPlanLimits', JSON.stringify({ ...current, [key]: next }))
+function updateTarget(key: string, next: string | null) {
+  if (props.panel.editPhase && next !== null && isInventoryTargetValid(next)) {
+    setTarget(key, next)
+  } else {
+    drafts[key] = next
+  }
 }
+
+function setTarget(key: string, next = drafts[key]) {
+  if (next === undefined) return
+  drafts[key] = next
+  flushTargets([key])
+}
+
+function flushTargets(keys: string[]) {
+  if (!keys.length) return true
+  if (overrides.value === null || keys.some(invalidDraft)) return false
+  const merged = { ...overrides.value }
+  let changed = false
+  for (const key of keys) {
+    const next = drafts[key] ?? '0'
+    const previous = targets.value?.[key] ?? '0'
+    const nonzero = next === '0' ? previous : next
+    if (isInventoryTargetActive(nonzero)) remembered.set(key, nonzero)
+    delete drafts[key]
+    if (next === previous) continue
+    merged[key] = next
+    changed = true
+  }
+  if (changed) emit('change', 'SupplyPlanLimits', JSON.stringify(merged))
+  return true
+}
+
+const stopGuard = props.panel.registerBeforeLeave?.(
+  () => flushTargets(Object.keys(drafts)), { checkpoint: true }
+)
+onScopeDispose(() => stopGuard?.())
 
 function toggleTarget(key: string, enabled: boolean) {
   if (props.disabled || targets.value === null) return
@@ -184,13 +208,11 @@ async function repair() {
                   class="inventory-target"
                   :value="draftValue(record.value)"
                   string-mode
-                  :min="'0'"
-                  :max="INVENTORY_TARGET_MAX"
                   :status="invalidDraft(record.value) ? 'error' : undefined"
                   :disabled="disabled || targets === null"
                   :aria-label="`${record.label} ${t('inventoryTarget')}`"
                   :aria-invalid="invalidDraft(record.value)"
-                  @update:value="(next: string | null) => (drafts[record.value] = next)"
+                  @update:value="updateTarget(record.value, $event)"
                   @blur="setTarget(record.value)"
                 />
                 <div v-if="invalidDraft(record.value)" role="alert" class="inventory-target-error">

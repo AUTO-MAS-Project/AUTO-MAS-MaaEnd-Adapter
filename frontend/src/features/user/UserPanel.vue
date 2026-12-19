@@ -72,6 +72,11 @@ function openPlan(planId: string) {
 }
 
 const task = computed(() => config.value.Task ?? {})
+const rewardField = ref<InstanceType<typeof ConfigField>>()
+const stopRewardGuard = panel.registerBeforeLeave?.(
+  () => !rewardField.value?.invalidNumber, { checkpoint: true }
+)
+onScopeDispose(() => stopRewardGuard?.())
 const cloudWeb = computed(() => context.value?.controller === 'CloudWeb')
 const supported = computed(
   () =>
@@ -422,6 +427,8 @@ function saveProtocol(field: string, next: ConfigValue) {
                 <a-row v-if="task.IfSeizeDeliveryJobs" :gutter="24">
                   <a-col :xs="24" :sm="12">
                     <ConfigField
+                      ref="rewardField"
+                      :live="Boolean(panel.editPhase)"
                       :label="t('SeizeDeliveryJobsReward')"
                       type="number"
                       :min="0"

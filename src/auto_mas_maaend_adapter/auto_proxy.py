@@ -1295,6 +1295,7 @@ class AutoProxyTask(AutoProxyWorker):
         跳过并写一条日志记录，主流程与收尾按 _skipped_reason 提前返回。
         """
 
+        self._plan_run_at = datetime.now(tz=UTC4)
         await self._reset_daily_proxy_state()
 
         # 单独运行脚本是用户主动指定的一次性运行，不受单日代理次数上限约束
@@ -1382,7 +1383,6 @@ class AutoProxyTask(AutoProxyWorker):
 
         # 快照不绑定账号，后续 commit 不会写回按日覆写项。
         account = self.cur_user_config
-        self._plan_run_at = datetime.now(tz=UTC4)
         values = account.Task.model_dump()
         values["sanity_strategy"] = account.info.sanity_strategy
         self._effective_task = _EffectiveTask.model_construct(
@@ -1400,10 +1400,10 @@ class AutoProxyTask(AutoProxyWorker):
 
     async def _reset_daily_proxy_state(self) -> None:
         """跨日时清零本日代理次数；代理上限与每日一次任务都按东四区日期算。"""
-        self.curdate = datetime.now(tz=UTC4).strftime("%Y-%m-%d")
+        self.curdate = self._plan_run_at.strftime("%Y-%m-%d")
         if self.cur_user_config.Data.LastProxyDate.strftime("%Y-%m-%d") == self.curdate:
             return
-        self.cur_user_config.Data.LastProxyDate = datetime.now(tz=UTC4)
+        self.cur_user_config.Data.LastProxyDate = self._plan_run_at
         await self.cur_user_config.commit()
         self.cur_user_config.Data.ProxyTimes = 0
         await self.cur_user_config.commit()
@@ -1461,7 +1461,7 @@ class AutoProxyTask(AutoProxyWorker):
         if not groups:
             raise ValueError("MaaEnd 自动采集路线读取失败，请检查安装资源")
         auto_collect_mode = self.effective_task.AutoCollectMode
-        self.auto_collect_run_at = datetime.now(tz=UTC4)
+        self.auto_collect_run_at = self._plan_run_at or datetime.now(tz=UTC4)
         self.auto_collect_routes = _select_auto_collect_routes(
             auto_collect_mode,
             {
